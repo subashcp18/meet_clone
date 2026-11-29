@@ -1,8 +1,14 @@
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import 'package:livekit_client/livekit_client.dart';
+import 'package:permission_handler/permission_handler.dart';
 
 import '../../../../core/network/api_exception.dart';
+import '../../../../core/network/supabase_provider.dart';
 import '../../../../core/router/route_names.dart';
 import '../../../../core/utils/extensions.dart';
 import '../../../../core/widgets/app_error_banner.dart';
@@ -34,6 +40,12 @@ class _LobbyScreenState extends ConsumerState<LobbyScreen> {
   bool _hostCancelled = false;
   String? _inlineError;
 
+  LocalVideoTrack? _previewTrack;
+  bool _isCreatingPreview = false;
+  bool _cameraPermissionDenied = false;
+  bool _micPermissionDenied = false;
+  bool _hasPermanentlyDeniedPermission = false;
+
   @override
   void initState() {
     super.initState();
@@ -43,7 +55,193 @@ class _LobbyScreenState extends ConsumerState<LobbyScreen> {
       }
       ref.read(meetingSessionProvider.notifier).clearJoinError();
       ref.invalidate(meetingPreviewProvider(widget.code));
+      _initPermissionsAndPreview();
     });
+  }
+
+  @override
+  void dispose() {
+    unawaited(_releasePreviewTrack());
+    super.dispose();
+  }
+  // endregion
+
+  // region: PERMISSIONS & PREVIEW TRACK
+  Future<void> _initPermissionsAndPreview() async {
+    final useMock = ref.read(useMockApiProvider);
+    if (useMock || kIsWeb) {
+      return;
+    }
+
+    bool cameraGranted = false;
+    bool micGranted = false;
+    bool cameraPermanent = false;
+    bool micPermanent = false;
+
+    try {
+      final statuses = await [
+        Permission.camera,
+        Permission.microphone,
+        if (defaultTargetPlatform == TargetPlatform.android)
+          Permission.bluetoothConnect,
+      ].request();
+
+      final camStatus = statuses[Permission.camera];
+      final micStatus = statuses[Permission.microphone];
+
+      cameraGranted = camStatus?.isGranted == true || camStatus?.isLimited == true;
+      micGranted = micStatus?.isGranted == true || micStatus?.isLimited == true;
+      cameraPermanent = camStatus?.isPermanentlyDenied == true;
+      micPermanent = micStatus?.isPermanentlyDenied == true;
+    } catch (_) {
+      cameraGranted = true;
+      micGranted = true;
+    }
+
+    if (!mounted) {
+      return;
+    }
+
+    final session = ref.read(meetingSessionProvider);
+    final nextCameraOn = session.isCameraOn && cameraGranted;
+    final nextMicOn = session.isMicOn && micGranted;
+
+    ref.read(meetingSessionProvider.notifier).setDefaults(
+      micOn: nextMicOn,
+      cameraOn: nextCameraOn,
+    );
+
+    setState(() {
+      _cameraPermissionDenied = !cameraGranted;
+      _micPermissionDenied = !micGranted;
+      _hasPermanentlyDeniedPermission = cameraPermanent || micPermanent;
+    });
+
+    if (nextCameraOn) {
+      await _startPreviewTrack(isFrontCamera: session.isFrontCamera);
+    }
+  }
+
+  Future<void> _startPreviewTrack({required bool isFrontCamera}) async {
+    final useMock = ref.read(useMockApiProvider);
+    if (useMock || _isCreatingPreview || _previewTrack != null) {
+      return;
+    }
+    _isCreatingPreview = true;
+    try {
+      final track = await LocalVideoTrack.createCameraTrack(
+        CameraCaptureOptions(
+          cameraPosition:
+              isFrontCamera ? CameraPosition.front : CameraPosition.back,
+          params: VideoParametersPresets.h360_169,
+        ),
+      );
+      await track.start();
+      if (!mounted || !ref.read(meetingSessionProvider).isCameraOn) {
+        await track.stop();
+        await track.dispose();
+        return;
+      }
+      setState(() {
+        _previewTrack = track;
+      });
+    } catch (_) {
+      if (mounted) {
+        ref.read(meetingSessionProvider.notifier).setDefaults(
+          micOn: ref.read(meetingSessionProvider).isMicOn,
+          cameraOn: false,
+        );
+      }
+    } finally {
+      _isCreatingPreview = false;
+    }
+  }
+
+  Future<void> _releasePreviewTrack() async {
+    final track = _previewTrack;
+    _previewTrack = null;
+    if (mounted) {
+      setState(() {});
+    }
+    if (track != null) {
+      try {
+        await track.stop();
+      } catch (_) {}
+      try {
+        await track.dispose();
+      } catch (_) {}
+    }
+  }
+
+  Future<void> _toggleLobbyMic() async {
+    final session = ref.read(meetingSessionProvider);
+    if (!session.isMicOn && _micPermissionDenied) {
+      try {
+        final status = await Permission.microphone.request();
+        final granted = status.isGranted || status.isLimited;
+        if (!mounted) {
+          return;
+        }
+        setState(() {
+          _micPermissionDenied = !granted;
+          _hasPermanentlyDeniedPermission =
+              _hasPermanentlyDeniedPermission || status.isPermanentlyDenied;
+        });
+        if (!granted) {
+          return;
+        }
+      } catch (_) {}
+    }
+    await ref.read(meetingSessionProvider.notifier).toggleMic();
+  }
+
+  Future<void> _toggleLobbyCamera() async {
+    final session = ref.read(meetingSessionProvider);
+    if (!session.isCameraOn) {
+      if (_cameraPermissionDenied) {
+        try {
+          final status = await Permission.camera.request();
+          final granted = status.isGranted || status.isLimited;
+          if (!mounted) {
+            return;
+          }
+          setState(() {
+            _cameraPermissionDenied = !granted;
+            _hasPermanentlyDeniedPermission =
+                _hasPermanentlyDeniedPermission || status.isPermanentlyDenied;
+          });
+          if (!granted) {
+            return;
+          }
+        } catch (_) {}
+      }
+      await ref.read(meetingSessionProvider.notifier).toggleCamera();
+      if (mounted && ref.read(meetingSessionProvider).isCameraOn) {
+        await _startPreviewTrack(
+          isFrontCamera: ref.read(meetingSessionProvider).isFrontCamera,
+        );
+      }
+      return;
+    }
+
+    await ref.read(meetingSessionProvider.notifier).toggleCamera();
+    await _releasePreviewTrack();
+  }
+
+  Future<void> _toggleCameraFacing() async {
+    await ref.read(meetingSessionProvider.notifier).toggleCameraFacing();
+    final track = _previewTrack;
+    if (track != null) {
+      final isFront = ref.read(meetingSessionProvider).isFrontCamera;
+      try {
+        await track.setCameraPosition(
+          isFront ? CameraPosition.front : CameraPosition.back,
+        );
+        if (mounted) {
+          setState(() {});
+        }
+      } catch (_) {}
+    }
   }
   // endregion
 
@@ -84,6 +282,10 @@ class _LobbyScreenState extends ConsumerState<LobbyScreen> {
         _isJoiningAsHost = false;
         _isWaitingInLobby = false;
       });
+      await _releasePreviewTrack();
+      if (!mounted) {
+        return;
+      }
       context.pushReplacement(RouteNames.meetingLocation(widget.code));
       return;
     }
@@ -114,6 +316,7 @@ class _LobbyScreenState extends ConsumerState<LobbyScreen> {
     await ref
         .read(meetingSessionProvider.notifier)
         .activateAdmittedCall(meetingId);
+    await _releasePreviewTrack();
     if (!mounted) {
       return;
     }
@@ -127,11 +330,22 @@ class _LobbyScreenState extends ConsumerState<LobbyScreen> {
         onSelectAudio: (device) {
           ref.read(meetingSessionProvider.notifier).setAudioOutput(device);
         },
-        onToggleCameraFacing: () {
-          ref.read(meetingSessionProvider.notifier).toggleCameraFacing();
-        },
+        onToggleCameraFacing: _toggleCameraFacing,
       ),
     );
+  }
+
+  String? get _permissionBannerMessage {
+    if (_cameraPermissionDenied && _micPermissionDenied) {
+      return 'Camera and microphone access denied. You can still join with audio and video off.';
+    }
+    if (_cameraPermissionDenied) {
+      return 'Camera access denied. You can still join with camera off.';
+    }
+    if (_micPermissionDenied) {
+      return 'Microphone access denied. You can still join muted.';
+    }
+    return null;
   }
   // endregion
 
@@ -142,6 +356,7 @@ class _LobbyScreenState extends ConsumerState<LobbyScreen> {
     final previewAsync = ref.watch(meetingPreviewProvider(widget.code));
     final authUser = ref.watch(authControllerProvider).asData?.value;
     final authEmail = authUser?.email ?? authUser?.displayName ?? 'You';
+    final useMock = ref.watch(useMockApiProvider);
     final colors = context.colors;
     final colorScheme = context.colorScheme;
     final textStyles = context.textStyles;
@@ -189,6 +404,7 @@ class _LobbyScreenState extends ConsumerState<LobbyScreen> {
         ? ApiException.friendlyMessage(previewAsync.error!)
         : null;
     final isEndedError = previewError == 'This meeting has ended.';
+    final permissionMessage = _permissionBannerMessage;
 
     return PopScope(
       canPop: !isBusyJoining,
@@ -216,8 +432,7 @@ class _LobbyScreenState extends ConsumerState<LobbyScreen> {
           ),
           actions: [
             IconButton(
-              onPressed: () =>
-                  ref.read(meetingSessionProvider.notifier).toggleCameraFacing(),
+              onPressed: _toggleCameraFacing,
               tooltip: session.isFrontCamera
                   ? 'Switch to rear camera'
                   : 'Switch to front camera',
@@ -280,31 +495,37 @@ class _LobbyScreenState extends ConsumerState<LobbyScreen> {
                             ),
                             const SizedBox(height: 12),
                           ],
-                          _CameraPreviewPlaceholder(
+                          _CameraPreviewCard(
                             userEmail: authEmail,
                             isMicOn: session.isMicOn,
                             isCameraOn: session.isCameraOn,
                             isFrontCamera: session.isFrontCamera,
+                            previewTrack: useMock ? null : _previewTrack,
                             overlayText: _isJoiningAsHost
                                 ? 'Joining the meeting...'
                                 : _isWaitingInLobby
                                 ? 'Asking to join. Waiting for the host to let you in...'
                                 : null,
-                            onToggleMic: () => ref
-                                .read(meetingSessionProvider.notifier)
-                                .toggleMic(),
-                            onToggleCamera: () => ref
-                                .read(meetingSessionProvider.notifier)
-                                .toggleCamera(),
+                            onToggleMic: _toggleLobbyMic,
+                            onToggleCamera: _toggleLobbyCamera,
                           ),
+                          if (permissionMessage != null) ...[
+                            const SizedBox(height: 12),
+                            _PermissionNoticeBanner(
+                              message: permissionMessage,
+                              showSettingsButton:
+                                  _hasPermanentlyDeniedPermission ||
+                                  _cameraPermissionDenied ||
+                                  _micPermissionDenied,
+                              onOpenSettings: () => openAppSettings(),
+                            ),
+                          ],
                           const SizedBox(height: 16),
                           _DeviceSettingsStrip(
                             audioOutput: session.audioOutput,
                             isFrontCamera: session.isFrontCamera,
                             onTapAudio: _showDeviceSettingsSheet,
-                            onTapCameraSwitch: () => ref
-                                .read(meetingSessionProvider.notifier)
-                                .toggleCameraFacing(),
+                            onTapCameraSwitch: _toggleCameraFacing,
                           ),
                           const SizedBox(height: 20),
                           _LobbyParticipantsSection(
@@ -362,14 +583,64 @@ class _LobbyScreenState extends ConsumerState<LobbyScreen> {
   // endregion
 }
 
-class _CameraPreviewPlaceholder extends StatelessWidget {
-  const _CameraPreviewPlaceholder({
+class _PermissionNoticeBanner extends StatelessWidget {
+  const _PermissionNoticeBanner({
+    required this.message,
+    required this.showSettingsButton,
+    required this.onOpenSettings,
+  });
+
+  final String message;
+  final bool showSettingsButton;
+  final VoidCallback onOpenSettings;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.colors;
+    final colorScheme = context.colorScheme;
+    final textStyles = context.textStyles;
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      decoration: BoxDecoration(
+        color: colorScheme.surfaceContainerHigh,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: colors.outline.withValues(alpha: 0.4)),
+      ),
+      child: Row(
+        children: [
+          Icon(
+            Icons.info_outline_rounded,
+            size: 18,
+            color: colors.warningAmber,
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              message,
+              style: textStyles.bodySmall,
+            ),
+          ),
+          if (showSettingsButton)
+            TextButton(
+              onPressed: onOpenSettings,
+              child: const Text('Settings'),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _CameraPreviewCard extends StatelessWidget {
+  const _CameraPreviewCard({
     required this.userEmail,
     required this.isMicOn,
     required this.isCameraOn,
     required this.isFrontCamera,
     required this.onToggleMic,
     required this.onToggleCamera,
+    this.previewTrack,
     this.overlayText,
   });
 
@@ -377,6 +648,7 @@ class _CameraPreviewPlaceholder extends StatelessWidget {
   final bool isMicOn;
   final bool isCameraOn;
   final bool isFrontCamera;
+  final LocalVideoTrack? previewTrack;
   final VoidCallback onToggleMic;
   final VoidCallback onToggleCamera;
   final String? overlayText;
@@ -386,6 +658,7 @@ class _CameraPreviewPlaceholder extends StatelessWidget {
     final colors = context.colors;
     final colorScheme = context.colorScheme;
     final textStyles = context.textStyles;
+    final showLiveVideo = isCameraOn && previewTrack != null;
 
     return AspectRatio(
       aspectRatio: 3 / 4,
@@ -399,35 +672,45 @@ class _CameraPreviewPlaceholder extends StatelessWidget {
           border: Border.all(color: colors.outline.withValues(alpha: 0.4)),
         ),
         child: Stack(
+          fit: StackFit.expand,
           children: [
-            Center(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  AppUserAvatar(
-                    nameOrEmail: userEmail,
-                    radius: 44,
-                    backgroundColor: isCameraOn
-                        ? colors.primary
-                        : colorScheme.surfaceContainer,
-                    foregroundColor: isCameraOn
-                        ? colorScheme.onPrimary
-                        : colors.onSurfaceVariant,
-                  ),
-                  const SizedBox(height: 14),
-                  Text(
-                    isCameraOn
-                        ? 'Camera preview (${isFrontCamera ? 'Front' : 'Rear'})'
-                        : 'Camera is off',
-                    style: textStyles.bodyMedium.copyWith(
-                      color: isCameraOn
+            if (showLiveVideo)
+              VideoTrackRenderer(
+                previewTrack!,
+                fit: VideoViewFit.cover,
+                mirrorMode: isFrontCamera
+                    ? VideoViewMirrorMode.mirror
+                    : VideoViewMirrorMode.off,
+              )
+            else
+              Center(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    AppUserAvatar(
+                      nameOrEmail: userEmail,
+                      radius: 44,
+                      backgroundColor: isCameraOn
+                          ? colors.primary
+                          : colorScheme.surfaceContainer,
+                      foregroundColor: isCameraOn
                           ? colorScheme.onPrimary
                           : colors.onSurfaceVariant,
                     ),
-                  ),
-                ],
+                    const SizedBox(height: 14),
+                    Text(
+                      isCameraOn
+                          ? 'Camera preview (${isFrontCamera ? 'Front' : 'Rear'})'
+                          : 'Camera is off',
+                      style: textStyles.bodyMedium.copyWith(
+                        color: isCameraOn
+                            ? colorScheme.onPrimary
+                            : colors.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                ),
               ),
-            ),
             if (overlayText != null)
               Positioned.fill(
                 child: Container(

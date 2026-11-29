@@ -6,10 +6,14 @@ class AppErrorState extends StatelessWidget {
   const AppErrorState({
     super.key,
     required this.message,
+    this.title = 'Something went wrong',
+    this.retryLabel = 'Try again',
     this.onRetry,
   });
 
   final String message;
+  final String title;
+  final String retryLabel;
   final VoidCallback? onRetry;
 
   @override
@@ -39,7 +43,7 @@ class AppErrorState extends StatelessWidget {
             ),
             const SizedBox(height: 16),
             Text(
-              'Something went wrong',
+              title,
               style: textStyles.titleMedium,
               textAlign: TextAlign.center,
             ),
@@ -56,7 +60,7 @@ class AppErrorState extends StatelessWidget {
               OutlinedButton.icon(
                 onPressed: onRetry,
                 icon: const Icon(Icons.refresh_rounded, size: 18),
-                label: const Text('Try again'),
+                label: Text(retryLabel),
               ),
             ],
           ],

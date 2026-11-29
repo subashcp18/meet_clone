@@ -11,7 +11,9 @@ import '../data/models/meeting.dart';
 import '../data/models/meeting_participant.dart';
 import '../data/models/meeting_preview.dart';
 import '../data/repositories/meeting_repository.dart';
+import '../data/repositories/moderation_repository.dart';
 import '../data/repositories/participants_repository.dart';
+import 'room_provider.dart';
 
 part 'meeting_session_provider.g.dart';
 
@@ -23,6 +25,14 @@ enum AudioOutputDevice {
   const AudioOutputDevice(this.label);
 
   final String label;
+
+  CallAudioRoute toCallAudioRoute() {
+    return switch (this) {
+      AudioOutputDevice.speaker => CallAudioRoute.speaker,
+      AudioOutputDevice.earpiece => CallAudioRoute.earpiece,
+      AudioOutputDevice.bluetooth => CallAudioRoute.bluetooth,
+    };
+  }
 }
 
 @immutable
@@ -170,20 +180,30 @@ class MeetingSessionNotifier extends _$MeetingSessionNotifier {
   // endregion
 
   // region: MEDIA & DEVICE CONTROLS
-  void toggleMic() {
+  Future<void> toggleMic() async {
     final nextMic = !state.isMicOn;
+    var actualMic = nextMic;
+    final roomNotifier = ref.read(roomControllerProvider.notifier);
+    final roomState = ref.read(roomControllerProvider).asData?.value;
+
+    if (roomState != null && !roomState.isMockMode && roomState.isConnected) {
+      actualMic = await roomNotifier.setMicrophoneEnabled(nextMic);
+    }
+
     state = state.copyWith(
-      isMicOn: nextMic,
+      isMicOn: actualMic,
       participants: _updateSelf(
-        (self) => self.copyWith(isMuted: !nextMic),
+        (self) => self.copyWith(isMuted: !actualMic),
       ),
     );
-    _syncMyState(isMuted: !nextMic);
+    await _syncMyState(isMuted: !actualMic);
   }
 
-  void applyRemoteMute() {
-    if (!state.isMicOn) {
-      return;
+  Future<void> applyRemoteMute() async {
+    final roomNotifier = ref.read(roomControllerProvider.notifier);
+    final roomState = ref.read(roomControllerProvider).asData?.value;
+    if (roomState != null && !roomState.isMockMode && roomState.isConnected) {
+      await roomNotifier.setMicrophoneEnabled(false);
     }
     state = state.copyWith(
       isMicOn: false,
@@ -191,21 +211,70 @@ class MeetingSessionNotifier extends _$MeetingSessionNotifier {
         (self) => self.copyWith(isMuted: true),
       ),
     );
+    await _syncMyState(isMuted: true);
   }
 
-  void toggleCamera() {
+  Future<void> toggleCamera() async {
     final nextCamera = !state.isCameraOn;
+    var actualCamera = nextCamera;
+    final roomNotifier = ref.read(roomControllerProvider.notifier);
+    final roomState = ref.read(roomControllerProvider).asData?.value;
+
+    if (roomState != null && !roomState.isMockMode && roomState.isConnected) {
+      actualCamera = await roomNotifier.setCameraEnabled(
+        nextCamera,
+        isFrontCamera: state.isFrontCamera,
+      );
+    }
+
     state = state.copyWith(
-      isCameraOn: nextCamera,
+      isCameraOn: actualCamera,
       participants: _updateSelf(
-        (self) => self.copyWith(isCameraOff: !nextCamera),
+        (self) => self.copyWith(isCameraOff: !actualCamera),
       ),
     );
-    _syncMyState(isCameraOff: !nextCamera);
+    await _syncMyState(isCameraOff: !actualCamera);
   }
 
-  void toggleCameraFacing() {
-    state = state.copyWith(isFrontCamera: !state.isFrontCamera);
+  Future<void> toggleCameraFacing() async {
+    final nextFront = !state.isFrontCamera;
+    state = state.copyWith(isFrontCamera: nextFront);
+    final roomState = ref.read(roomControllerProvider).asData?.value;
+    if (roomState != null && !roomState.isMockMode && roomState.isConnected) {
+      await ref
+          .read(roomControllerProvider.notifier)
+          .setCameraPosition(isFrontCamera: nextFront);
+    }
+  }
+
+  void syncHardwareMediaState({
+    required bool micOn,
+    required bool cameraOn,
+  }) {
+    if (state.isMicOn == micOn && state.isCameraOn == cameraOn) {
+      return;
+    }
+    state = state.copyWith(
+      isMicOn: micOn,
+      isCameraOn: cameraOn,
+      participants: _updateSelf(
+        (self) => self.copyWith(isMuted: !micOn, isCameraOff: !cameraOn),
+      ),
+    );
+    unawaited(_syncMyState(isMuted: !micOn, isCameraOff: !cameraOn));
+  }
+
+  void syncCameraFromLifecycle(bool cameraOn) {
+    if (state.isCameraOn == cameraOn) {
+      return;
+    }
+    state = state.copyWith(
+      isCameraOn: cameraOn,
+      participants: _updateSelf(
+        (self) => self.copyWith(isCameraOff: !cameraOn),
+      ),
+    );
+    unawaited(_syncMyState(isCameraOff: !cameraOn));
   }
 
   void togglePresenting() {
@@ -223,8 +292,11 @@ class MeetingSessionNotifier extends _$MeetingSessionNotifier {
     _syncMyState(handRaised: nextRaised);
   }
 
-  void setAudioOutput(AudioOutputDevice device) {
+  Future<void> setAudioOutput(AudioOutputDevice device) async {
     state = state.copyWith(audioOutput: device);
+    await ref
+        .read(roomControllerProvider.notifier)
+        .applyAudioRoute(device.toCallAudioRoute());
   }
 
   void setDefaults({required bool micOn, required bool cameraOn}) {
@@ -313,28 +385,54 @@ class MeetingSessionNotifier extends _$MeetingSessionNotifier {
   }
 
   Future<String?> hostMuteParticipant(String userId) async {
-    if (state.meetingId.isEmpty) {
+    final meetingId = state.meetingId;
+    if (meetingId.isEmpty) {
       return null;
     }
-    final result = await ref
+    final dbResult = await ref
         .read(participantsRepositoryProvider)
-        .hostMute(state.meetingId, userId);
-    return result.when(
+        .hostMute(meetingId, userId);
+    final dbError = dbResult.when(
       success: (_) => null,
       failure: (exception) => exception.message,
+    );
+    if (dbError != null) {
+      return dbError;
+    }
+
+    final livekitResult = await ref
+        .read(moderationRepositoryProvider)
+        .mute(meetingId, userId);
+    return livekitResult.when(
+      success: (_) => null,
+      failure: (exception) =>
+          'Muted in participant list, but live mute failed: ${exception.message}',
     );
   }
 
   Future<String?> removeParticipantFromMeeting(String userId) async {
-    if (state.meetingId.isEmpty) {
+    final meetingId = state.meetingId;
+    if (meetingId.isEmpty) {
       return null;
     }
-    final result = await ref
+    final dbResult = await ref
         .read(participantsRepositoryProvider)
-        .removeParticipant(state.meetingId, userId);
-    return result.when(
+        .removeParticipant(meetingId, userId);
+    final dbError = dbResult.when(
       success: (_) => null,
       failure: (exception) => exception.message,
+    );
+    if (dbError != null) {
+      return dbError;
+    }
+
+    final livekitResult = await ref
+        .read(moderationRepositoryProvider)
+        .remove(meetingId, userId);
+    return livekitResult.when(
+      success: (_) => null,
+      failure: (exception) =>
+          'Removed from participant list, but live disconnect failed: ${exception.message}',
     );
   }
   // endregion
@@ -463,6 +561,7 @@ class MeetingSessionNotifier extends _$MeetingSessionNotifier {
 
   Future<void> leaveCall() async {
     _closeSubscriptions();
+    await ref.read(roomControllerProvider.notifier).disconnect();
     final activeId = state.meetingId;
     if (activeId.isNotEmpty) {
       await ref.read(meetingRepositoryProvider).leaveMeeting(activeId);
@@ -471,24 +570,50 @@ class MeetingSessionNotifier extends _$MeetingSessionNotifier {
     ref.invalidate(upcomingMeetingsProvider);
   }
 
-  Future<void> endCall() async {
+  Future<String?> endCall() async {
     _closeSubscriptions();
+    await ref.read(roomControllerProvider.notifier).disconnect();
+    String? warningMessage;
     final activeId = state.meetingId;
     if (activeId.isNotEmpty) {
-      await ref.read(meetingRepositoryProvider).endMeeting(activeId);
+      final dbResult = await ref
+          .read(meetingRepositoryProvider)
+          .endMeeting(activeId);
+      final dbSucceeded = dbResult.when(
+        success: (_) => true,
+        failure: (exception) {
+          warningMessage = exception.message;
+          return false;
+        },
+      );
+      if (dbSucceeded) {
+        final livekitResult = await ref
+            .read(moderationRepositoryProvider)
+            .endRoom(activeId);
+        livekitResult.when(
+          success: (_) {},
+          failure: (exception) {
+            warningMessage =
+                'Meeting ended, but closing live room failed: ${exception.message}';
+          },
+        );
+      }
     }
     _resetSessionState();
     ref.invalidate(upcomingMeetingsProvider);
+    return warningMessage;
   }
 
   void clearAfterRemoteEnd() {
     _closeSubscriptions();
+    unawaited(ref.read(roomControllerProvider.notifier).disconnect());
     _resetSessionState();
     ref.invalidate(upcomingMeetingsProvider);
   }
 
   void leaveSilentlyIfActive(String meetingId) {
     _closeSubscriptions();
+    unawaited(ref.read(roomControllerProvider.notifier).disconnect());
     if (meetingId.isEmpty) {
       return;
     }

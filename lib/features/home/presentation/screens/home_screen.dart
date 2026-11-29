@@ -14,6 +14,7 @@ import '../../../../core/widgets/app_user_avatar.dart';
 import '../../../auth/providers/auth_provider.dart';
 import '../../../meeting/data/models/open_meeting.dart';
 import '../../../meeting/data/repositories/meeting_repository.dart';
+import '../../../meeting/data/repositories/moderation_repository.dart';
 import '../../providers/home_provider.dart';
 import '../widgets/meeting_list_card.dart';
 import '../widgets/new_meeting_sheet.dart';
@@ -100,11 +101,31 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
     if (!mounted) {
       return;
     }
-    result.when(
-      success: (_) {
+    await result.when(
+      success: (_) async {
         ref.invalidate(upcomingMeetingsProvider);
+        final roomResult = await ref
+            .read(moderationRepositoryProvider)
+            .endRoom(meeting.id);
+        if (!mounted) {
+          return;
+        }
+        roomResult.when(
+          success: (_) {},
+          failure: (exception) {
+            ScaffoldMessenger.of(context)
+              ..hideCurrentSnackBar()
+              ..showSnackBar(
+                SnackBar(
+                  content: Text(
+                    'Meeting ended, but closing live room failed: ${exception.message}',
+                  ),
+                ),
+              );
+          },
+        );
       },
-      failure: (exception) {
+      failure: (exception) async {
         ScaffoldMessenger.of(context)
           ..hideCurrentSnackBar()
           ..showSnackBar(SnackBar(content: Text(exception.message)));

@@ -17,9 +17,10 @@ Dio dioClient(Ref ref) {
     connectTimeout: timeout,
     receiveTimeout: timeout,
     sendTimeout: timeout,
-    headers: const {
+    headers: {
       'Accept': 'application/json',
       'Content-Type': 'application/json',
+      if (AppEnv.supabaseAnonKey.isNotEmpty) 'apikey': AppEnv.supabaseAnonKey,
     },
   );
 

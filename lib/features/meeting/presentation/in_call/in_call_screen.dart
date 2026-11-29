@@ -4,6 +4,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import 'package:livekit_client/livekit_client.dart';
+import 'package:wakelock_plus/wakelock_plus.dart';
 
 import '../../../../core/router/route_names.dart';
 import '../../../../core/theme/app_theme.dart';
@@ -21,6 +23,7 @@ import '../../data/models/meeting.dart';
 import '../../data/models/meeting_participant.dart';
 import '../../providers/in_call_ui_provider.dart';
 import '../../providers/meeting_session_provider.dart';
+import '../../providers/room_provider.dart';
 import '../chat/in_call_chat_sheet.dart';
 import '../participants/participants_sheet.dart';
 import 'widgets/participant_video_tile.dart';
@@ -37,7 +40,8 @@ class InCallScreen extends ConsumerStatefulWidget {
   ConsumerState<InCallScreen> createState() => _InCallScreenState();
 }
 
-class _InCallScreenState extends ConsumerState<InCallScreen> {
+class _InCallScreenState extends ConsumerState<InCallScreen>
+    with WidgetsBindingObserver {
   // region: CONSTANTS & LIFECYCLE
   static const Duration _animDuration = Duration(milliseconds: 250);
   static const Curve _animCurve = Curves.easeInOut;
@@ -50,12 +54,16 @@ class _InCallScreenState extends ConsumerState<InCallScreen> {
   Timer? _heartbeatTimer;
   MeetingSessionNotifier? _sessionNotifier;
   String _activeMeetingId = '';
+  String _connectedRoomMeetingId = '';
   bool _didExitCall = false;
+  DateTime? _lastRemoteMuteSnackAt;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _sessionNotifier = ref.read(meetingSessionProvider.notifier);
+    unawaited(_setWakelock(true));
     _heartbeatTimer = Timer.periodic(const Duration(seconds: 30), (_) {
       if (mounted && !_didExitCall) {
         ref.read(meetingSessionProvider.notifier).sendHeartbeat();
@@ -65,19 +73,95 @@ class _InCallScreenState extends ConsumerState<InCallScreen> {
       if (!mounted) {
         return;
       }
-      ref.read(meetingSessionProvider.notifier).ensureJoined(widget.code);
+      _initializeCallConnection();
     });
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _heartbeatTimer?.cancel();
     _heartbeatTimer = null;
+    unawaited(_setWakelock(false));
     if (!_didExitCall && _activeMeetingId.isNotEmpty) {
       _sessionNotifier?.leaveSilentlyIfActive(_activeMeetingId);
     }
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
     super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (!mounted || _didExitCall) {
+      return;
+    }
+    if (state == AppLifecycleState.paused) {
+      final session = ref.read(meetingSessionProvider);
+      unawaited(
+        ref
+            .read(roomControllerProvider.notifier)
+            .handleAppLifecyclePaused(isCameraOn: session.isCameraOn),
+      );
+    } else if (state == AppLifecycleState.resumed) {
+      final session = ref.read(meetingSessionProvider);
+      unawaited(_restoreCameraOnResume(session.isFrontCamera));
+    }
+  }
+
+  Future<void> _restoreCameraOnResume(bool isFrontCamera) async {
+    final restored = await ref
+        .read(roomControllerProvider.notifier)
+        .handleAppLifecycleResumed(isFrontCamera: isFrontCamera);
+    if (!mounted) {
+      return;
+    }
+    if (restored) {
+      ref.read(meetingSessionProvider.notifier).syncCameraFromLifecycle(true);
+    }
+  }
+
+  Future<void> _setWakelock(bool enabled) async {
+    try {
+      if (enabled) {
+        await WakelockPlus.enable();
+      } else {
+        await WakelockPlus.disable();
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _initializeCallConnection() async {
+    await ref.read(meetingSessionProvider.notifier).ensureJoined(widget.code);
+    if (!mounted || _didExitCall) {
+      return;
+    }
+    await _connectRoomForSession();
+  }
+
+  Future<void> _connectRoomForSession({bool force = false}) async {
+    final session = ref.read(meetingSessionProvider);
+    if (session.meetingId.isEmpty) {
+      return;
+    }
+    if (!force && _connectedRoomMeetingId == session.meetingId) {
+      return;
+    }
+    _connectedRoomMeetingId = session.meetingId;
+    final actual = await ref.read(roomControllerProvider.notifier).connectToMeeting(
+          code: session.code.isNotEmpty ? session.code : widget.code,
+          meetingId: session.meetingId,
+          initialMicOn: session.isMicOn,
+          initialCameraOn: session.isCameraOn,
+          isFrontCamera: session.isFrontCamera,
+          audioRoute: session.audioOutput.toCallAudioRoute(),
+        );
+    if (!mounted) {
+      return;
+    }
+    ref.read(meetingSessionProvider.notifier).syncHardwareMediaState(
+          micOn: actual.micEnabled,
+          cameraOn: actual.cameraEnabled,
+        );
   }
   // endregion
 
@@ -131,6 +215,7 @@ class _InCallScreenState extends ConsumerState<InCallScreen> {
   Future<void> _leaveCall() async {
     _didExitCall = true;
     _heartbeatTimer?.cancel();
+    await _setWakelock(false);
     await SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
     await ref.read(meetingSessionProvider.notifier).leaveCall();
     if (!mounted) {
@@ -142,17 +227,27 @@ class _InCallScreenState extends ConsumerState<InCallScreen> {
   Future<void> _endForEveryone() async {
     _didExitCall = true;
     _heartbeatTimer?.cancel();
+    await _setWakelock(false);
     await SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
-    await ref.read(meetingSessionProvider.notifier).endCall();
+    final warning = await ref.read(meetingSessionProvider.notifier).endCall();
     if (!mounted) {
       return;
+    }
+    if (warning != null) {
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(SnackBar(content: Text(warning)));
     }
     context.goNamed(RouteNames.home);
   }
 
   void _exitWithBanner(String message) {
+    if (_didExitCall) {
+      return;
+    }
     _didExitCall = true;
     _heartbeatTimer?.cancel();
+    unawaited(_setWakelock(false));
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
     ref.read(meetingSessionProvider.notifier).clearAfterRemoteEnd();
     if (!mounted) {
@@ -162,6 +257,21 @@ class _InCallScreenState extends ConsumerState<InCallScreen> {
       ..hideCurrentSnackBar()
       ..showSnackBar(SnackBar(content: Text(message)));
     context.goNamed(RouteNames.home);
+  }
+
+  void _showRemoteMuteSnackBar() {
+    final now = DateTime.now();
+    if (_lastRemoteMuteSnackAt != null &&
+        now.difference(_lastRemoteMuteSnackAt!) < const Duration(seconds: 2)) {
+      return;
+    }
+    _lastRemoteMuteSnackAt = now;
+    if (!mounted) {
+      return;
+    }
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(const SnackBar(content: Text('The host muted you')));
   }
 
   Future<void> _admit(String userId) async {
@@ -494,6 +604,9 @@ class _InCallScreenState extends ConsumerState<InCallScreen> {
     final uiState = ref.watch(inCallUiControllerProvider);
     final selfCorner = ref.watch(selfViewPositionControllerProvider);
     final pinnedUserId = ref.watch(pinnedParticipantControllerProvider);
+    final roomState =
+        ref.watch(roomControllerProvider).asData?.value ??
+        const RoomControllerState();
     final uiNotifier = ref.read(inCallUiControllerProvider.notifier);
 
     ref.listen<bool>(
@@ -502,6 +615,48 @@ class _InCallScreenState extends ConsumerState<InCallScreen> {
         SystemChrome.setEnabledSystemUIMode(
           visible ? SystemUiMode.edgeToEdge : SystemUiMode.immersiveSticky,
         );
+      },
+    );
+
+    ref.listen<String?>(pinnedParticipantControllerProvider, (_, nextPin) {
+      ref.read(roomControllerProvider.notifier).applyPinFilter(nextPin);
+    });
+
+    ref.listen<String>(
+      meetingSessionProvider.select((s) => s.meetingId),
+      (_, nextId) {
+        if (nextId.isNotEmpty && _connectedRoomMeetingId != nextId) {
+          unawaited(_connectRoomForSession());
+        }
+      },
+    );
+
+    ref.listen<RoomControllerState?>(
+      roomControllerProvider.select((a) => a.asData?.value),
+      (previous, next) {
+        if (next == null || _didExitCall) {
+          return;
+        }
+        if (next.remoteMuteSequence > (previous?.remoteMuteSequence ?? 0)) {
+          unawaited(ref.read(meetingSessionProvider.notifier).applyRemoteMute());
+          _showRemoteMuteSnackBar();
+        }
+        if (next.errorMessage != null &&
+            next.errorMessage != previous?.errorMessage &&
+            next.hasConnectedOnce &&
+            mounted) {
+          ScaffoldMessenger.of(context)
+            ..hideCurrentSnackBar()
+            ..showSnackBar(SnackBar(content: Text(next.errorMessage!)));
+        }
+        if (!next.isMockMode &&
+            next.connectionStatus == RoomConnectionStatus.disconnected) {
+          if (next.disconnectReason == DisconnectReason.participantRemoved) {
+            _exitWithBanner('You were removed from the meeting');
+          } else if (next.disconnectReason == DisconnectReason.roomDeleted) {
+            _exitWithBanner('The host ended the meeting');
+          }
+        }
       },
     );
 
@@ -536,14 +691,10 @@ class _InCallScreenState extends ConsumerState<InCallScreen> {
           if (nextRow.isMuted &&
               prevRow?.isMuted != true &&
               ref.read(meetingSessionProvider).isMicOn) {
-            ref.read(meetingSessionProvider.notifier).applyRemoteMute();
-            if (mounted) {
-              ScaffoldMessenger.of(context)
-                ..hideCurrentSnackBar()
-                ..showSnackBar(
-                  const SnackBar(content: Text('The host muted you')),
-                );
-            }
+            unawaited(
+              ref.read(meetingSessionProvider.notifier).applyRemoteMute(),
+            );
+            _showRemoteMuteSnackBar();
           }
           if (nextRow.isDenied && (prevRow?.isAdmitted ?? true)) {
             _exitWithBanner('You were removed from the meeting');
@@ -594,6 +745,19 @@ class _InCallScreenState extends ConsumerState<InCallScreen> {
     final meetingTitle = session.title.isNotEmpty
         ? session.title
         : widget.code;
+
+    final tracksByIdentity = roomState.tracksByIdentity;
+    final selfTrackInfo = selfParticipant != null
+        ? tracksByIdentity[selfParticipant.userId]
+        : null;
+    final showReconnectingBanner =
+        !roomState.isMockMode &&
+        roomState.connectionStatus == RoomConnectionStatus.reconnecting;
+    final showConnectionLost =
+        !roomState.isMockMode &&
+        !_didExitCall &&
+        roomState.connectionStatus == RoomConnectionStatus.disconnected &&
+        (roomState.hasConnectedOnce || roomState.errorMessage != null);
 
     return Theme(
       data: AppTheme.callTheme,
@@ -648,29 +812,61 @@ class _InCallScreenState extends ConsumerState<InCallScreen> {
                                       ? _portraitBottomBarHeight + 8
                                       : 12,
                                 ),
-                          child: _CallStage(
-                            session: session,
-                            remoteParticipants: remoteParticipants,
-                            pinnedParticipant: pinnedParticipant,
-                            showTileMenu: controlsVisible,
-                            isLandscape: isLandscape,
-                            onTogglePin: (userId) => ref
-                                .read(
-                                  pinnedParticipantControllerProvider.notifier,
+                          child: showConnectionLost
+                              ? AppErrorState(
+                                  title: 'Connection lost',
+                                  message: roomState.errorMessage ??
+                                      'Disconnected from the call.',
+                                  retryLabel: 'Rejoin',
+                                  onRetry: () =>
+                                      _connectRoomForSession(force: true),
                                 )
-                                .toggle(userId),
-                            onTileMenuOpened: () => uiNotifier.keepVisible(true),
-                            onTileMenuClosed: () =>
-                                uiNotifier.keepVisible(false),
-                            onRetryJoin: () => ref
-                                .read(meetingSessionProvider.notifier)
-                                .ensureJoined(widget.code),
-                          ),
+                              : _CallStage(
+                                  session: session,
+                                  remoteParticipants: remoteParticipants,
+                                  pinnedParticipant: pinnedParticipant,
+                                  tracksByIdentity: tracksByIdentity,
+                                  activeSpeakerIds: roomState.activeSpeakerIds,
+                                  showTileMenu: controlsVisible,
+                                  isLandscape: isLandscape,
+                                  isFrontCamera: session.isFrontCamera,
+                                  onTogglePin: (userId) => ref
+                                      .read(
+                                        pinnedParticipantControllerProvider
+                                            .notifier,
+                                      )
+                                      .toggle(userId),
+                                  onTileMenuOpened: () =>
+                                      uiNotifier.keepVisible(true),
+                                  onTileMenuClosed: () =>
+                                      uiNotifier.keepVisible(false),
+                                  onRetryJoin: () => _initializeCallConnection(),
+                                ),
                         ),
                       ),
                     ),
                   ),
-                  if (session.isPresenting)
+                  if (showReconnectingBanner)
+                    Positioned(
+                      top: safePadding.top +
+                          (controlsVisible && !isLandscape
+                              ? _portraitTopBarHeight + 4
+                              : 12),
+                      left: safePadding.left + 16,
+                      right: safePadding.right +
+                          (controlsVisible && isLandscape
+                              ? _landscapeRightRailWidth + 12
+                              : 16),
+                      child: Center(
+                        child: AppStatusPill(
+                          icon: Icons.wifi_tethering_error_rounded,
+                          label: 'Reconnecting...',
+                          backgroundColor: colors.warningAmber,
+                          foregroundColor: colorScheme.onSecondary,
+                        ),
+                      ),
+                    )
+                  else if (session.isPresenting)
                     Positioned(
                       top: safePadding.top +
                           (controlsVisible && !isLandscape
@@ -711,7 +907,7 @@ class _InCallScreenState extends ConsumerState<InCallScreen> {
                       onDeny: _deny,
                       onOpenSheet: _showWaitingRequestsSheet,
                     ),
-                  if (showFloatingSelf)
+                  if (showFloatingSelf && !showConnectionLost)
                     DraggableSelfView(
                       corner: selfCorner,
                       bounds: selfBounds,
@@ -724,6 +920,10 @@ class _InCallScreenState extends ConsumerState<InCallScreen> {
                       onTap: uiNotifier.toggleSelfExpanded,
                       child: ParticipantVideoTile(
                         participant: selfParticipant,
+                        videoTrack: selfTrackInfo?.videoTrack,
+                        mirrorVideo: session.isFrontCamera,
+                        isSpeaking:
+                            selfTrackInfo?.isSpeaking ?? false,
                         isCompact: true,
                       ),
                     ),
@@ -1477,8 +1677,11 @@ class _CallStage extends StatelessWidget {
     required this.session,
     required this.remoteParticipants,
     required this.pinnedParticipant,
+    required this.tracksByIdentity,
+    required this.activeSpeakerIds,
     required this.showTileMenu,
     required this.isLandscape,
+    required this.isFrontCamera,
     required this.onTogglePin,
     required this.onTileMenuOpened,
     required this.onTileMenuClosed,
@@ -1488,8 +1691,11 @@ class _CallStage extends StatelessWidget {
   final MeetingSessionState session;
   final List<MeetingParticipant> remoteParticipants;
   final MeetingParticipant? pinnedParticipant;
+  final Map<String, ParticipantTrackInfo> tracksByIdentity;
+  final Set<String> activeSpeakerIds;
   final bool showTileMenu;
   final bool isLandscape;
+  final bool isFrontCamera;
   final ValueChanged<String> onTogglePin;
   final VoidCallback onTileMenuOpened;
   final VoidCallback onTileMenuClosed;
@@ -1515,8 +1721,11 @@ class _CallStage extends StatelessWidget {
     }
 
     if (pinnedParticipant != null) {
+      final trackInfo = tracksByIdentity[pinnedParticipant!.userId];
       return ParticipantVideoTile(
         participant: pinnedParticipant!,
+        videoTrack: trackInfo?.videoTrack,
+        isSpeaking: activeSpeakerIds.contains(pinnedParticipant!.userId),
         isPinned: true,
         showMenuButton: showTileMenu,
         onTogglePin: () => onTogglePin(pinnedParticipant!.userId),
@@ -1531,7 +1740,10 @@ class _CallStage extends StatelessWidget {
 
     return _ParticipantGrid(
       participants: gridParticipants,
+      tracksByIdentity: tracksByIdentity,
+      activeSpeakerIds: activeSpeakerIds,
       isLandscape: isLandscape,
+      isFrontCamera: isFrontCamera,
       showTileMenu: showTileMenu,
       onTogglePin: onTogglePin,
       onTileMenuOpened: onTileMenuOpened,
@@ -1543,7 +1755,10 @@ class _CallStage extends StatelessWidget {
 class _ParticipantGrid extends StatelessWidget {
   const _ParticipantGrid({
     required this.participants,
+    required this.tracksByIdentity,
+    required this.activeSpeakerIds,
     required this.isLandscape,
+    required this.isFrontCamera,
     required this.showTileMenu,
     required this.onTogglePin,
     required this.onTileMenuOpened,
@@ -1551,7 +1766,10 @@ class _ParticipantGrid extends StatelessWidget {
   });
 
   final List<MeetingParticipant> participants;
+  final Map<String, ParticipantTrackInfo> tracksByIdentity;
+  final Set<String> activeSpeakerIds;
   final bool isLandscape;
+  final bool isFrontCamera;
   final bool showTileMenu;
   final ValueChanged<String> onTogglePin;
   final VoidCallback onTileMenuOpened;
@@ -1559,8 +1777,12 @@ class _ParticipantGrid extends StatelessWidget {
 
   Widget _buildTile(MeetingParticipant participant, {bool isCompact = false}) {
     final isRemote = !participant.isSelf;
+    final trackInfo = tracksByIdentity[participant.userId];
     return ParticipantVideoTile(
       participant: participant,
+      videoTrack: trackInfo?.videoTrack,
+      mirrorVideo: participant.isSelf && isFrontCamera,
+      isSpeaking: activeSpeakerIds.contains(participant.userId),
       isCompact: isCompact,
       showMenuButton: showTileMenu && isRemote,
       onTogglePin: isRemote ? () => onTogglePin(participant.userId) : null,

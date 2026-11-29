@@ -107,7 +107,6 @@ class _DraggableSelfViewState extends State<DraggableSelfView> {
     final currentOffset = _isDragging && _dragOffset != null
         ? _clampOffset(_dragOffset!, size)
         : snappedOffset;
-    final colors = context.colors;
     final colorScheme = context.colorScheme;
 
     return AnimatedPositioned(
@@ -156,9 +155,6 @@ class _DraggableSelfViewState extends State<DraggableSelfView> {
         child: Container(
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(16),
-            // border: Border.all(
-            //   color: colors.outline.withValues(alpha: 0.45),
-            // ),
             boxShadow: [
               BoxShadow(
                 color: colorScheme.scrim.withValues(alpha: 0.4),

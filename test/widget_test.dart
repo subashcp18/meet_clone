@@ -1,3 +1,4 @@
+import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -21,6 +22,7 @@ import 'package:meet_clone/features/meeting/data/models/open_meeting.dart';
 import 'package:meet_clone/features/meeting/data/models/scheduled_meeting.dart';
 import 'package:meet_clone/features/meeting/data/repositories/meeting_repository.dart';
 import 'package:meet_clone/features/meeting/data/repositories/mock_call_store.dart';
+import 'package:meet_clone/features/meeting/data/repositories/moderation_repository.dart';
 import 'package:meet_clone/features/meeting/presentation/in_call/in_call_screen.dart';
 import 'package:meet_clone/features/meeting/providers/in_call_ui_provider.dart';
 import 'package:meet_clone/features/meeting/providers/meeting_session_provider.dart';
@@ -46,7 +48,7 @@ void main() {
     expect(Validators.meetingCode('invalid'), isNotNull);
   });
 
-  test('ApiException maps AuthException and PostgrestException', () {
+  test('ApiException maps AuthException, PostgrestException, and Edge Function codes', () {
     expect(const NetworkException().message, isNotEmpty);
     expect(const TimeoutException().message, isNotEmpty);
     expect(const UnauthorizedException().message, isNotEmpty);
@@ -137,6 +139,50 @@ void main() {
         const PostgrestException(message: 'NOT_HOST'),
       ).statusCode,
       403,
+    );
+
+    final requestOptions = RequestOptions(path: '/livekit-token');
+    expect(
+      ApiException.fromDioException(
+        DioException(
+          requestOptions: requestOptions,
+          type: DioExceptionType.badResponse,
+          response: Response<dynamic>(
+            requestOptions: requestOptions,
+            statusCode: 404,
+            data: {'code': 'MEETING_NOT_FOUND', 'message': 'Not found'},
+          ),
+        ),
+      ).message,
+      'Meeting not found. Check the code and try again.',
+    );
+    expect(
+      ApiException.fromDioException(
+        DioException(
+          requestOptions: requestOptions,
+          type: DioExceptionType.badResponse,
+          response: Response<dynamic>(
+            requestOptions: requestOptions,
+            statusCode: 410,
+            data: {'code': 'MEETING_ENDED', 'message': 'Ended'},
+          ),
+        ),
+      ).message,
+      'This meeting has ended.',
+    );
+    expect(
+      ApiException.fromDioException(
+        DioException(
+          requestOptions: requestOptions,
+          type: DioExceptionType.badResponse,
+          response: Response<dynamic>(
+            requestOptions: requestOptions,
+            statusCode: 403,
+            data: {'code': 'NOT_HOST', 'message': 'Forbidden'},
+          ),
+        ),
+      ).message,
+      'Only the host can do that.',
     );
   });
 
@@ -469,6 +515,66 @@ void main() {
       throwsA(isA<ValidationException>()),
     );
   });
+
+  test('Moderation failure keeps database state in MeetingSessionNotifier', () async {
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    final container = ProviderContainer(
+      overrides: [
+        sharedPreferencesProvider.overrideWithValue(prefs),
+        moderationRepositoryProvider.overrideWithValue(
+          const _FailingModerationRepository(),
+        ),
+      ],
+    );
+    addTearDown(container.dispose);
+
+    final store = container.read(mockCallStoreProvider);
+    final meeting = store.createInstantMeeting(
+      hostId: 'u-mock',
+      hostName: 'Host',
+    );
+    store.requestJoin(
+      meeting.code,
+      userId: 'u-mock',
+      displayName: 'Host',
+      email: 'host@example.com',
+    );
+    store.requestJoin(
+      meeting.code,
+      userId: 'guest-2',
+      displayName: 'Guest',
+      email: 'guest2@example.com',
+    );
+    store.admit(meeting.id, 'guest-2', callerUserId: 'u-mock');
+
+    final sessionNotifier = container.read(meetingSessionProvider.notifier);
+    sessionNotifier.state = MeetingSessionState(
+      meetingId: meeting.id,
+      code: meeting.code,
+      isHost: true,
+    );
+
+    final warning = await sessionNotifier.hostMuteParticipant('guest-2');
+    expect(warning, isNotNull);
+    expect(store.myRowFor(meeting.id, 'guest-2')?.isMuted, isTrue);
+  });
+}
+
+class _FailingModerationRepository implements ModerationRepository {
+  const _FailingModerationRepository();
+
+  @override
+  Future<Result<void>> mute(String meetingId, String userId) async =>
+      const Failure(ServerException(message: 'Edge unavailable'));
+
+  @override
+  Future<Result<void>> remove(String meetingId, String userId) async =>
+      const Failure(ServerException(message: 'Edge unavailable'));
+
+  @override
+  Future<Result<void>> endRoom(String meetingId) async =>
+      const Failure(ServerException(message: 'Edge unavailable'));
 }
 
 class _EmptyMeetingRepository implements MeetingRepository {

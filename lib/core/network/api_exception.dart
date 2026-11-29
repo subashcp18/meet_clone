@@ -169,7 +169,40 @@ sealed class ApiException implements Exception {
 
   static ApiException _fromStatusCode(Response<dynamic>? response) {
     final statusCode = response?.statusCode;
-    final serverMessage = _extractMessage(response?.data);
+    final data = response?.data;
+    final serverCode = _extractCode(data);
+    final serverMessage = _extractMessage(data);
+
+    if (serverCode == 'MEETING_NOT_FOUND') {
+      return ServerException(
+        message: 'Meeting not found. Check the code and try again.',
+        statusCode: statusCode ?? 404,
+      );
+    }
+    if (serverCode == 'MEETING_ENDED') {
+      return ValidationException(
+        message: 'This meeting has ended.',
+        statusCode: statusCode ?? 410,
+      );
+    }
+    if (serverCode == 'NOT_ADMITTED') {
+      return UnauthorizedException(
+        message: serverMessage ?? 'You are not admitted to this meeting.',
+        statusCode: statusCode ?? 403,
+      );
+    }
+    if (serverCode == 'NOT_HOST') {
+      return UnauthorizedException(
+        message: 'Only the host can do that.',
+        statusCode: statusCode ?? 403,
+      );
+    }
+    if (serverCode == 'UNAUTHORIZED') {
+      return UnauthorizedException(
+        message: serverMessage ?? UnauthorizedException.defaultMessage,
+        statusCode: statusCode ?? 401,
+      );
+    }
 
     if (statusCode == 401) {
       return UnauthorizedException(
@@ -196,11 +229,17 @@ sealed class ApiException implements Exception {
         statusCode: statusCode,
       );
     }
+    if (statusCode == 410) {
+      return ValidationException(
+        message: serverMessage ?? 'This meeting has ended.',
+        statusCode: statusCode,
+      );
+    }
     if (statusCode == 400 || statusCode == 422) {
       return ValidationException(
         message: serverMessage ?? ValidationException.defaultMessage,
         statusCode: statusCode,
-        fieldErrors: _extractFieldErrors(response?.data),
+        fieldErrors: _extractFieldErrors(data),
       );
     }
     if (statusCode == 429) {
@@ -214,6 +253,16 @@ sealed class ApiException implements Exception {
       message: serverMessage ?? ServerException.defaultMessage,
       statusCode: statusCode,
     );
+  }
+
+  static String? _extractCode(dynamic data) {
+    if (data is Map<String, dynamic>) {
+      final code = data['code'];
+      if (code is String && code.trim().isNotEmpty) {
+        return code.trim().toUpperCase();
+      }
+    }
+    return null;
   }
 
   static String? _extractMessage(dynamic data) {

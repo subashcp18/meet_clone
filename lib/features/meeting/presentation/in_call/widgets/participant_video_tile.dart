@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:livekit_client/livekit_client.dart';
 
 import '../../../../../core/utils/extensions.dart';
 import '../../../../../core/widgets/app_user_avatar.dart';
@@ -10,6 +11,9 @@ class ParticipantVideoTile extends StatelessWidget {
   const ParticipantVideoTile({
     super.key,
     required this.participant,
+    this.videoTrack,
+    this.mirrorVideo = false,
+    this.isSpeaking = false,
     this.isCompact = false,
     this.isPinned = false,
     this.showMenuButton = false,
@@ -20,6 +24,9 @@ class ParticipantVideoTile extends StatelessWidget {
   });
 
   final MeetingParticipant participant;
+  final VideoTrack? videoTrack;
+  final bool mirrorVideo;
+  final bool isSpeaking;
   final bool isCompact;
   final bool isPinned;
   final bool showMenuButton;
@@ -34,7 +41,9 @@ class ParticipantVideoTile extends StatelessWidget {
     final colorScheme = context.colorScheme;
     final textStyles = context.textStyles;
 
-    final borderColor = participant.isSpeaking
+    final speakingActive = isSpeaking || participant.isSpeaking;
+    final showLiveVideo = participant.isVideoOn && videoTrack != null;
+    final borderColor = speakingActive
         ? colors.primary
         : colors.outline.withValues(alpha: 0.25);
 
@@ -44,42 +53,52 @@ class ParticipantVideoTile extends StatelessWidget {
         borderRadius: BorderRadius.circular(16),
         border: Border.all(
           color: borderColor,
-          width: participant.isSpeaking ? 2.5 : 1,
+          width: speakingActive ? 2.5 : 1,
         ),
       ),
       clipBehavior: Clip.antiAlias,
       child: Stack(
+        fit: StackFit.expand,
         children: [
-          Center(
-            child: Padding(
-              padding: const EdgeInsets.all(12),
-              child: FittedBox(
-                fit: BoxFit.scaleDown,
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    AppUserAvatar(
-                      nameOrEmail: participant.name,
-                      radius: isCompact ? 20 : 28,
-                      backgroundColor: participant.isVideoOn
-                          ? colorScheme.primaryContainer
-                          : colorScheme.surfaceContainerHigh,
-                      foregroundColor: participant.isVideoOn
-                          ? colorScheme.onPrimaryContainer
-                          : colors.onSurfaceVariant,
-                    ),
-                    if (!participant.isVideoOn && !isCompact) ...[
-                      const SizedBox(height: 6),
-                      Text(
-                        'Camera off',
-                        style: textStyles.caption,
+          if (showLiveVideo)
+            VideoTrackRenderer(
+              videoTrack!,
+              fit: VideoViewFit.cover,
+              mirrorMode: mirrorVideo
+                  ? VideoViewMirrorMode.mirror
+                  : VideoViewMirrorMode.off,
+            )
+          else
+            Center(
+              child: Padding(
+                padding: const EdgeInsets.all(12),
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      AppUserAvatar(
+                        nameOrEmail: participant.name,
+                        radius: isCompact ? 20 : 28,
+                        backgroundColor: participant.isVideoOn
+                            ? colorScheme.primaryContainer
+                            : colorScheme.surfaceContainerHigh,
+                        foregroundColor: participant.isVideoOn
+                            ? colorScheme.onPrimaryContainer
+                            : colors.onSurfaceVariant,
                       ),
+                      if (!participant.isVideoOn && !isCompact) ...[
+                        const SizedBox(height: 6),
+                        Text(
+                          'Camera off',
+                          style: textStyles.caption,
+                        ),
+                      ],
                     ],
-                  ],
+                  ),
                 ),
               ),
             ),
-          ),
           if (isPinned)
             Positioned(
               top: 8,
@@ -111,7 +130,7 @@ class ParticipantVideoTile extends StatelessWidget {
                         colors.callBackground.withValues(alpha: 0.72),
                     iconColor: colors.endCallRed,
                   )
-                else if (participant.isSpeaking)
+                else if (speakingActive)
                   _TileBadge(
                     icon: Icons.graphic_eq_rounded,
                     backgroundColor: colors.primary,

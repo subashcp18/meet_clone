@@ -1,0 +1,11 @@
+-keep class com.cloudwebrtc.webrtc.** { *; }
+-dontwarn com.cloudwebrtc.webrtc.**
+-keep class org.webrtc.** { *; }
+-dontwarn org.webrtc.**
+-keep class io.livekit.** { *; }
+-dontwarn io.livekit.**
+-keep class com.fasterxml.jackson.databind.ext.** { *; }
+-keep class java.beans.ConstructorProperties { *; }
+-keep class java.beans.Transient { *; }
+-keep class org.w3c.dom.bootstrap.DOMImplementationRegistry { *; }
+-keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod
