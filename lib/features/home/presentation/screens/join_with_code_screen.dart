@@ -82,6 +82,19 @@ class _JoinWithCodeScreenState extends ConsumerState<JoinWithCodeScreen> {
         ..showSnackBar(SnackBar(content: Text(message)));
     }
   }
+
+  Future<void> _openQrScanner() async {
+    final scanError = await context.pushNamed<String?>(RouteNames.scanQr);
+    if (!mounted || scanError == null || scanError.isEmpty) {
+      return;
+    }
+    setState(() {
+      _errorMessage = scanError;
+    });
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(scanError)));
+  }
   // endregion
 
   // region: BUILD
@@ -155,6 +168,12 @@ class _JoinWithCodeScreenState extends ConsumerState<JoinWithCodeScreen> {
                       label: 'Join meeting',
                       isLoading: _isLoading,
                       onPressed: _submit,
+                    ),
+                    const SizedBox(height: 12),
+                    OutlinedButton.icon(
+                      onPressed: _isLoading ? null : _openQrScanner,
+                      icon: const Icon(Icons.qr_code_scanner_rounded, size: 20),
+                      label: const Text('Scan QR code'),
                     ),
                     const SizedBox(height: 16),
                     Text(

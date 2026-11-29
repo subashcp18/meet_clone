@@ -12,6 +12,7 @@ import '../../features/home/presentation/screens/home_screen.dart';
 import '../../features/home/presentation/screens/join_with_code_screen.dart';
 import '../../features/meeting/presentation/in_call/in_call_screen.dart';
 import '../../features/meeting/presentation/lobby/lobby_screen.dart';
+import '../../features/meeting/presentation/scanner/qr_scanner_screen.dart';
 import '../../features/schedule/presentation/screens/schedule_meeting_screen.dart';
 import '../../features/settings/presentation/screens/settings_screen.dart';
 import 'route_names.dart';
@@ -109,6 +110,11 @@ final appRouterProvider = Provider<GoRouter>((ref) {
         path: RouteNames.joinPath,
         name: RouteNames.join,
         builder: (context, state) => const JoinWithCodeScreen(),
+      ),
+      GoRoute(
+        path: RouteNames.scanQrPath,
+        name: RouteNames.scanQr,
+        builder: (context, state) => const QrScannerScreen(),
       ),
       GoRoute(
         path: RouteNames.schedulePath,

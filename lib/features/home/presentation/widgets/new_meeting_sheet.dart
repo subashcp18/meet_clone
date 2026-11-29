@@ -9,6 +9,7 @@ import '../../../../core/widgets/app_error_banner.dart';
 import '../../../../core/widgets/app_sheet_action_tile.dart';
 import '../../../meeting/data/models/meeting.dart';
 import '../../../meeting/data/repositories/meeting_repository.dart';
+import '../../../meeting/presentation/widgets/meeting_qr_sheet.dart';
 import '../../providers/home_provider.dart';
 
 enum _PendingAction { instant, link }
@@ -148,6 +149,11 @@ class _NewMeetingSheetState extends ConsumerState<NewMeetingSheet> {
                 meeting: generated,
                 copied: _copied,
                 onCopy: () => _copyLink('https://meet.clone/${generated.code}'),
+                onShowQr: () => MeetingQrSheet.show(
+                  context,
+                  code: generated.code,
+                  title: generated.title,
+                ),
                 onJoin: () => _joinGeneratedMeeting(generated.code),
                 onBack: () => setState(() => _generatedMeeting = null),
               )
@@ -201,6 +207,7 @@ class _GeneratedLinkView extends StatelessWidget {
     required this.meeting,
     required this.copied,
     required this.onCopy,
+    required this.onShowQr,
     required this.onJoin,
     required this.onBack,
   });
@@ -208,6 +215,7 @@ class _GeneratedLinkView extends StatelessWidget {
   final Meeting meeting;
   final bool copied;
   final VoidCallback onCopy;
+  final VoidCallback onShowQr;
   final VoidCallback onJoin;
   final VoidCallback onBack;
 
@@ -265,6 +273,14 @@ class _GeneratedLinkView extends StatelessWidget {
                 ),
               ),
               const SizedBox(width: 8),
+              IconButton(
+                onPressed: onShowQr,
+                tooltip: 'Show QR code',
+                icon: Icon(
+                  Icons.qr_code_rounded,
+                  color: colors.primary,
+                ),
+              ),
               IconButton(
                 onPressed: onCopy,
                 tooltip: 'Copy link',

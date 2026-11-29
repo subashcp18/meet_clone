@@ -27,6 +27,7 @@ import '../../providers/meeting_session_provider.dart';
 import '../../providers/room_provider.dart';
 import '../chat/in_call_chat_sheet.dart';
 import '../participants/participants_sheet.dart';
+import '../widgets/meeting_qr_sheet.dart';
 import 'widgets/participant_video_tile.dart';
 
 class InCallScreen extends ConsumerStatefulWidget {
@@ -570,6 +571,28 @@ class _InCallScreenState extends ConsumerState<InCallScreen>
                       onTap: () {
                         Navigator.of(sheetContext).pop();
                         _showAudioOutputSheet();
+                      },
+                    ),
+                    AppSheetActionTile(
+                      icon: Icons.qr_code_rounded,
+                      title: 'Show QR code',
+                      subtitle: 'Share a code guests can scan to join',
+                      onTap: () {
+                        final meetingCode = session.code.isNotEmpty
+                            ? session.code
+                            : widget.code;
+                        final meetingTitle = session.title.isNotEmpty
+                            ? session.title
+                            : meetingCode;
+                        Navigator.of(sheetContext).pop();
+                        _openModalKeepControls(
+                          () => MeetingQrSheet.show(
+                            context,
+                            code: meetingCode,
+                            title: meetingTitle,
+                            theme: AppTheme.callTheme,
+                          ),
+                        );
                       },
                     ),
                   ],

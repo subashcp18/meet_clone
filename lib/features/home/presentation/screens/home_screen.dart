@@ -15,13 +15,14 @@ import '../../../auth/providers/auth_provider.dart';
 import '../../../meeting/data/models/open_meeting.dart';
 import '../../../meeting/data/repositories/meeting_repository.dart';
 import '../../../meeting/data/repositories/moderation_repository.dart';
+import '../../../meeting/presentation/widgets/meeting_qr_sheet.dart';
 import '../../providers/home_provider.dart';
 import '../widgets/meeting_list_card.dart';
 import '../widgets/new_meeting_sheet.dart';
 
 enum _AccountMenuAction { settings, signOut }
 
-enum _OngoingMenuAction { endMeeting }
+enum _OngoingMenuAction { showQr, endMeeting }
 
 class HomeScreen extends ConsumerStatefulWidget {
   const HomeScreen({super.key});
@@ -378,6 +379,13 @@ class _MeetTabView extends StatelessWidget {
                         _OngoingMeetingCard(
                           meeting: meeting,
                           onRejoin: () => onJoinMeeting(meeting.code),
+                          onShowQr: meeting.amIHost
+                              ? () => MeetingQrSheet.show(
+                                    context,
+                                    code: meeting.code,
+                                    title: meeting.title,
+                                  )
+                              : null,
                           onEndMeeting: meeting.amIHost
                               ? () => onEndMeeting(meeting)
                               : null,
@@ -423,11 +431,13 @@ class _OngoingMeetingCard extends StatelessWidget {
   const _OngoingMeetingCard({
     required this.meeting,
     required this.onRejoin,
+    this.onShowQr,
     this.onEndMeeting,
   });
 
   final OpenMeeting meeting;
   final VoidCallback onRejoin;
+  final VoidCallback? onShowQr;
   final VoidCallback? onEndMeeting;
 
   @override
@@ -484,29 +494,44 @@ class _OngoingMeetingCard extends StatelessWidget {
                 onPressed: onRejoin,
                 child: const Text('Rejoin'),
               ),
-              if (onEndMeeting != null)
+              if (onShowQr != null || onEndMeeting != null)
                 PopupMenuButton<_OngoingMenuAction>(
                   tooltip: 'Meeting options',
                   onSelected: (action) {
-                    if (action == _OngoingMenuAction.endMeeting) {
-                      onEndMeeting?.call();
+                    switch (action) {
+                      case _OngoingMenuAction.showQr:
+                        onShowQr?.call();
+                      case _OngoingMenuAction.endMeeting:
+                        onEndMeeting?.call();
                     }
                   },
                   itemBuilder: (context) => [
-                    PopupMenuItem<_OngoingMenuAction>(
-                      value: _OngoingMenuAction.endMeeting,
-                      child: Row(
-                        children: [
-                          Icon(
-                            Icons.call_end_rounded,
-                            size: 18,
-                            color: colors.endCallRed,
-                          ),
-                          const SizedBox(width: 10),
-                          const Text('End meeting'),
-                        ],
+                    if (onShowQr != null)
+                      const PopupMenuItem<_OngoingMenuAction>(
+                        value: _OngoingMenuAction.showQr,
+                        child: Row(
+                          children: [
+                            Icon(Icons.qr_code_rounded, size: 18),
+                            SizedBox(width: 10),
+                            Text('Show QR code'),
+                          ],
+                        ),
                       ),
-                    ),
+                    if (onEndMeeting != null)
+                      PopupMenuItem<_OngoingMenuAction>(
+                        value: _OngoingMenuAction.endMeeting,
+                        child: Row(
+                          children: [
+                            Icon(
+                              Icons.call_end_rounded,
+                              size: 18,
+                              color: colors.endCallRed,
+                            ),
+                            const SizedBox(width: 10),
+                            const Text('End meeting'),
+                          ],
+                        ),
+                      ),
                   ],
                 ),
             ],

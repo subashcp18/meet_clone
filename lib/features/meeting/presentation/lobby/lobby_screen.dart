@@ -20,6 +20,7 @@ import '../../data/models/meeting.dart';
 import '../../data/models/meeting_participant.dart';
 import '../../data/models/meeting_preview.dart';
 import '../../providers/meeting_session_provider.dart';
+import '../widgets/meeting_qr_sheet.dart';
 
 class LobbyScreen extends ConsumerStatefulWidget {
   const LobbyScreen({
@@ -424,9 +425,34 @@ class _LobbyScreenState extends ConsumerState<LobbyScreen> {
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
               ),
-              Text(
-                widget.code,
-                style: textStyles.caption,
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Flexible(
+                    child: Text(
+                      widget.code,
+                      style: textStyles.caption,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                  if (!isEndedError)
+                    IconButton(
+                      onPressed: () => MeetingQrSheet.show(
+                        context,
+                        code: widget.code,
+                        title: meetingTitle,
+                      ),
+                      tooltip: 'Show QR code',
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.only(left: 6),
+                      constraints: const BoxConstraints(
+                        minWidth: 28,
+                        minHeight: 24,
+                      ),
+                      icon: const Icon(Icons.qr_code_rounded, size: 18),
+                    ),
+                ],
               ),
             ],
           ),

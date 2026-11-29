@@ -9,6 +9,7 @@ import 'package:meet_clone/app.dart';
 import 'package:meet_clone/core/network/api_exception.dart';
 import 'package:meet_clone/core/network/api_result.dart';
 import 'package:meet_clone/core/theme/theme_provider.dart';
+import 'package:meet_clone/core/utils/qr_payload.dart';
 import 'package:meet_clone/core/utils/validators.dart';
 import 'package:meet_clone/features/auth/data/models/profile.dart';
 import 'package:meet_clone/features/auth/presentation/screens/forgot_password_screen.dart';
@@ -16,6 +17,7 @@ import 'package:meet_clone/features/auth/presentation/screens/login_screen.dart'
 import 'package:meet_clone/features/auth/presentation/screens/register_screen.dart';
 import 'package:meet_clone/features/auth/providers/auth_provider.dart';
 import 'package:meet_clone/features/home/presentation/screens/home_screen.dart';
+import 'package:meet_clone/features/home/presentation/screens/join_with_code_screen.dart';
 import 'package:meet_clone/features/meeting/data/models/meeting.dart';
 import 'package:meet_clone/features/meeting/data/models/meeting_participant.dart';
 import 'package:meet_clone/features/meeting/data/models/meeting_preview.dart';
@@ -26,6 +28,7 @@ import 'package:meet_clone/features/meeting/data/repositories/mock_call_store.da
 import 'package:meet_clone/features/meeting/data/repositories/moderation_repository.dart';
 import 'package:meet_clone/features/meeting/presentation/in_call/in_call_screen.dart';
 import 'package:meet_clone/features/meeting/presentation/participants/participants_sheet.dart';
+import 'package:meet_clone/features/meeting/presentation/widgets/meeting_qr_sheet.dart';
 import 'package:meet_clone/features/meeting/providers/in_call_ui_provider.dart';
 import 'package:meet_clone/features/meeting/providers/meeting_session_provider.dart';
 
@@ -700,6 +703,72 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.byIcon(Icons.more_vert_rounded), findsNothing);
+    },
+  );
+
+  test('QrPayload encodes and parses payloads cleanly', () {
+    expect(QrPayload.encode('abc-defg-hij'), 'meetclone://join/abc-defg-hij');
+    expect(QrPayload.encode('  ABC-DEFG-HIJ '), 'meetclone://join/abc-defg-hij');
+
+    expect(QrPayload.parse('meetclone://join/abc-defg-hij'), 'abc-defg-hij');
+    expect(
+      QrPayload.parse('  MEETCLONE://JOIN/ABC-DEFG-HIJ/  '),
+      'abc-defg-hij',
+    );
+    expect(QrPayload.parse('  ABC-DEFG-HIJ  '), 'abc-defg-hij');
+    expect(QrPayload.parse('abc-defg-hij'), 'abc-defg-hij');
+
+    expect(QrPayload.parse(null), isNull);
+    expect(QrPayload.parse(''), isNull);
+    expect(QrPayload.parse('https://example.com'), isNull);
+    expect(QrPayload.parse('https://example.com/abc-defg-hij'), isNull);
+    expect(QrPayload.parse('tel:123-4567-890'), isNull);
+    expect(QrPayload.parse('meetclone://other/abc-defg-hij'), isNull);
+    expect(QrPayload.parse('meetclone://join/invalid'), isNull);
+  });
+
+  testWidgets(
+    'MeetingQrSheet renders without overflow in portrait and landscape and JoinWithCodeScreen shows Scan QR code',
+    (WidgetTester tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final prefs = await SharedPreferences.getInstance();
+      final container = ProviderContainer(
+        overrides: [sharedPreferencesProvider.overrideWithValue(prefs)],
+      );
+      addTearDown(container.dispose);
+
+      for (final size in const [Size(390, 844), Size(844, 390)]) {
+        await tester.pumpWidget(
+          MediaQuery(
+            data: MediaQueryData(size: size),
+            child: const MaterialApp(
+              home: Scaffold(
+                body: MeetingQrSheet(
+                  code: 'abc-defg-hij',
+                  title: 'Design Sync',
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(tester.takeException(), isNull);
+        expect(find.text('Scan this to join'), findsOneWidget);
+        expect(find.text('Design Sync'), findsOneWidget);
+        expect(find.text('abc-defg-hij'), findsOneWidget);
+        expect(find.text('Copy code'), findsOneWidget);
+        expect(find.text('Share'), findsOneWidget);
+      }
+
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: const MaterialApp(home: JoinWithCodeScreen()),
+        ),
+      );
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+      expect(find.text('Scan QR code'), findsOneWidget);
     },
   );
 }
