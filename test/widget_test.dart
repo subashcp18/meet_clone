@@ -10,6 +10,7 @@ import 'package:meet_clone/core/network/api_exception.dart';
 import 'package:meet_clone/core/network/api_result.dart';
 import 'package:meet_clone/core/theme/theme_provider.dart';
 import 'package:meet_clone/core/utils/validators.dart';
+import 'package:meet_clone/features/auth/data/models/profile.dart';
 import 'package:meet_clone/features/auth/presentation/screens/forgot_password_screen.dart';
 import 'package:meet_clone/features/auth/presentation/screens/login_screen.dart';
 import 'package:meet_clone/features/auth/presentation/screens/register_screen.dart';
@@ -24,6 +25,7 @@ import 'package:meet_clone/features/meeting/data/repositories/meeting_repository
 import 'package:meet_clone/features/meeting/data/repositories/mock_call_store.dart';
 import 'package:meet_clone/features/meeting/data/repositories/moderation_repository.dart';
 import 'package:meet_clone/features/meeting/presentation/in_call/in_call_screen.dart';
+import 'package:meet_clone/features/meeting/presentation/participants/participants_sheet.dart';
 import 'package:meet_clone/features/meeting/providers/in_call_ui_provider.dart';
 import 'package:meet_clone/features/meeting/providers/meeting_session_provider.dart';
 
@@ -413,6 +415,7 @@ void main() {
       );
       await tester.pump();
       expect(tester.takeException(), isNull);
+      expect(find.text('Camera off'), findsNothing);
       expect(find.text('Alex Morgan'), findsOneWidget);
       expect(find.text('Sam Rivera'), findsOneWidget);
 
@@ -486,11 +489,30 @@ void main() {
     store.admit(hostMeeting.id, 'guest-1', callerUserId: 'host-1');
     expect(store.admittedFor(hostMeeting.id, 'host-1').length, 2);
 
+    store.updateMyState(hostMeeting.id, 'guest-1', isMuted: true);
+    expect(store.myRowFor(hostMeeting.id, 'guest-1')?.isMuted, isTrue);
+    expect(
+      store.myRowFor(hostMeeting.id, 'guest-1')?.mutedByHostAt,
+      isNull,
+    );
+
+    store.updateMyState(hostMeeting.id, 'guest-1', isMuted: false);
     store.hostMute(hostMeeting.id, 'guest-1', callerUserId: 'host-1');
     expect(
       store.myRowFor(hostMeeting.id, 'guest-1')?.isMuted,
       isTrue,
     );
+    expect(
+      store.myRowFor(hostMeeting.id, 'guest-1')?.mutedByHostAt,
+      isNotNull,
+    );
+
+    final parsedParticipant = MeetingParticipant.fromJson({
+      'meeting_id': 'm-json',
+      'user_id': 'u-json',
+      'muted_by_host_at': '2026-01-01T00:00:00Z',
+    });
+    expect(parsedParticipant.mutedByHostAt, isNotNull);
 
     store.removeParticipant(hostMeeting.id, 'guest-1', callerUserId: 'host-1');
     expect(store.myRowFor(hostMeeting.id, 'guest-1')?.isDenied, isTrue);
@@ -559,6 +581,136 @@ void main() {
     expect(warning, isNotNull);
     expect(store.myRowFor(meeting.id, 'guest-2')?.isMuted, isTrue);
   });
+
+  testWidgets(
+    'ParticipantsSheet shows 3-dot menu only for host on non-self rows',
+    (WidgetTester tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final prefs = await SharedPreferences.getInstance();
+
+      const participants = [
+        MeetingParticipant(
+          meetingId: 'm-1',
+          userId: 'u-host',
+          status: 'admitted',
+          displayName: 'Host User',
+          email: 'host@example.com',
+          isHost: true,
+        ),
+        MeetingParticipant(
+          meetingId: 'm-1',
+          userId: 'u-guest',
+          status: 'admitted',
+          displayName: 'Guest User',
+          email: 'guest@example.com',
+        ),
+      ];
+
+      final hostContainer = ProviderContainer(
+        overrides: [
+          sharedPreferencesProvider.overrideWithValue(prefs),
+          authControllerProvider.overrideWith(
+            () => _FixedAuthController(
+              const Profile(id: 'u-host', displayName: 'Host User'),
+            ),
+          ),
+          meetingStatusProvider('m-1').overrideWith(
+            (ref) => Stream.value(
+              const Meeting(
+                id: 'm-1',
+                code: 'abc-defg-hij',
+                title: 'Sync',
+                hostId: 'u-host',
+              ),
+            ),
+          ),
+          waitingRequestsProvider(
+            'm-1',
+          ).overrideWith((ref) => Stream.value(const <MeetingParticipant>[])),
+        ],
+      );
+      addTearDown(hostContainer.dispose);
+      await hostContainer.read(authControllerProvider.future);
+      hostContainer.read(meetingSessionProvider.notifier).state =
+          const MeetingSessionState(
+            meetingId: 'm-1',
+            code: 'abc-defg-hij',
+            title: 'Sync',
+            isHost: false,
+            participants: participants,
+          );
+
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: hostContainer,
+          child: const MaterialApp(
+            home: Scaffold(body: ParticipantsSheet()),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.byIcon(Icons.more_vert_rounded), findsOneWidget);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+
+      final guestContainer = ProviderContainer(
+        overrides: [
+          sharedPreferencesProvider.overrideWithValue(prefs),
+          authControllerProvider.overrideWith(
+            () => _FixedAuthController(
+              const Profile(id: 'u-guest', displayName: 'Guest User'),
+            ),
+          ),
+          meetingStatusProvider('m-1').overrideWith(
+            (ref) => Stream.value(
+              const Meeting(
+                id: 'm-1',
+                code: 'abc-defg-hij',
+                title: 'Sync',
+                hostId: 'u-host',
+              ),
+            ),
+          ),
+          waitingRequestsProvider(
+            'm-1',
+          ).overrideWith((ref) => Stream.value(const <MeetingParticipant>[])),
+        ],
+      );
+      addTearDown(guestContainer.dispose);
+      await guestContainer.read(authControllerProvider.future);
+      guestContainer.read(meetingSessionProvider.notifier).state =
+          const MeetingSessionState(
+            meetingId: 'm-1',
+            code: 'abc-defg-hij',
+            title: 'Sync',
+            participants: participants,
+          );
+
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          key: const ValueKey('guest-scope'),
+          container: guestContainer,
+          child: const MaterialApp(
+            home: Scaffold(body: ParticipantsSheet()),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.byIcon(Icons.more_vert_rounded), findsNothing);
+    },
+  );
+}
+
+class _FixedAuthController extends AuthController {
+  _FixedAuthController(this._profile);
+
+  final Profile? _profile;
+
+  @override
+  Future<Profile?> build() async => _profile;
 }
 
 class _FailingModerationRepository implements ModerationRepository {

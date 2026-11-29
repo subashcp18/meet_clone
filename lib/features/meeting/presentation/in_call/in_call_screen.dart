@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -52,11 +53,16 @@ class _InCallScreenState extends ConsumerState<InCallScreen>
   static const double _snapMargin = 12;
 
   Timer? _heartbeatTimer;
+  Timer? _debugStatsTimer;
   MeetingSessionNotifier? _sessionNotifier;
   String _activeMeetingId = '';
   String _connectedRoomMeetingId = '';
   bool _didExitCall = false;
   DateTime? _lastRemoteMuteSnackAt;
+  bool _hasMutedByHostBaseline = false;
+  DateTime? _lastSeenMutedByHostAt;
+  bool _showDebugStats = false;
+  CallDebugStatsSnapshot? _debugStats;
 
   @override
   void initState() {
@@ -82,6 +88,8 @@ class _InCallScreenState extends ConsumerState<InCallScreen>
     WidgetsBinding.instance.removeObserver(this);
     _heartbeatTimer?.cancel();
     _heartbeatTimer = null;
+    _debugStatsTimer?.cancel();
+    _debugStatsTimer = null;
     unawaited(_setWakelock(false));
     if (!_didExitCall && _activeMeetingId.isNotEmpty) {
       _sessionNotifier?.leaveSilentlyIfActive(_activeMeetingId);
@@ -215,6 +223,7 @@ class _InCallScreenState extends ConsumerState<InCallScreen>
   Future<void> _leaveCall() async {
     _didExitCall = true;
     _heartbeatTimer?.cancel();
+    _debugStatsTimer?.cancel();
     await _setWakelock(false);
     await SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
     await ref.read(meetingSessionProvider.notifier).leaveCall();
@@ -227,6 +236,7 @@ class _InCallScreenState extends ConsumerState<InCallScreen>
   Future<void> _endForEveryone() async {
     _didExitCall = true;
     _heartbeatTimer?.cancel();
+    _debugStatsTimer?.cancel();
     await _setWakelock(false);
     await SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
     final warning = await ref.read(meetingSessionProvider.notifier).endCall();
@@ -247,6 +257,7 @@ class _InCallScreenState extends ConsumerState<InCallScreen>
     }
     _didExitCall = true;
     _heartbeatTimer?.cancel();
+    _debugStatsTimer?.cancel();
     unawaited(_setWakelock(false));
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
     ref.read(meetingSessionProvider.notifier).clearAfterRemoteEnd();
@@ -272,6 +283,43 @@ class _InCallScreenState extends ConsumerState<InCallScreen>
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
       ..showSnackBar(const SnackBar(content: Text('The host muted you')));
+  }
+
+  void _toggleDebugStats() {
+    if (!kDebugMode) {
+      return;
+    }
+    final nextVisible = !_showDebugStats;
+    _debugStatsTimer?.cancel();
+    _debugStatsTimer = null;
+    setState(() {
+      _showDebugStats = nextVisible;
+      if (!nextVisible) {
+        _debugStats = null;
+      }
+    });
+    if (nextVisible) {
+      unawaited(_refreshDebugStats());
+      _debugStatsTimer = Timer.periodic(
+        const Duration(seconds: 2),
+        (_) => unawaited(_refreshDebugStats()),
+      );
+    }
+  }
+
+  Future<void> _refreshDebugStats() async {
+    if (!kDebugMode || !mounted || !_showDebugStats) {
+      return;
+    }
+    final stats = await ref
+        .read(roomControllerProvider.notifier)
+        .collectDebugStats();
+    if (!mounted || !_showDebugStats) {
+      return;
+    }
+    setState(() {
+      _debugStats = stats;
+    });
   }
 
   Future<void> _admit(String userId) async {
@@ -369,7 +417,10 @@ class _InCallScreenState extends ConsumerState<InCallScreen>
                       for (final person in waiting)
                         ListTile(
                           contentPadding: EdgeInsets.zero,
-                          leading: AppUserAvatar(nameOrEmail: person.name),
+                          leading: AppUserAvatar(
+                            nameOrEmail: person.name,
+                            avatarUrl: person.avatarUrl,
+                          ),
                           title: Text(person.name, style: textStyles.titleSmall),
                           trailing: Row(
                             mainAxisSize: MainAxisSize.min,
@@ -626,6 +677,8 @@ class _InCallScreenState extends ConsumerState<InCallScreen>
       meetingSessionProvider.select((s) => s.meetingId),
       (_, nextId) {
         if (nextId.isNotEmpty && _connectedRoomMeetingId != nextId) {
+          _hasMutedByHostBaseline = false;
+          _lastSeenMutedByHostAt = null;
           unawaited(_connectRoomForSession());
         }
       },
@@ -637,9 +690,13 @@ class _InCallScreenState extends ConsumerState<InCallScreen>
         if (next == null || _didExitCall) {
           return;
         }
-        if (next.remoteMuteSequence > (previous?.remoteMuteSequence ?? 0)) {
-          unawaited(ref.read(meetingSessionProvider.notifier).applyRemoteMute());
-          _showRemoteMuteSnackBar();
+        if (next.silentMicMuteSequence >
+            (previous?.silentMicMuteSequence ?? 0)) {
+          unawaited(
+            ref
+                .read(meetingSessionProvider.notifier)
+                .syncMicMutedFromRemote(muted: true),
+          );
         }
         if (next.errorMessage != null &&
             next.errorMessage != previous?.errorMessage &&
@@ -688,13 +745,32 @@ class _InCallScreenState extends ConsumerState<InCallScreen>
           if (nextRow == null || _didExitCall) {
             return;
           }
-          if (nextRow.isMuted &&
-              prevRow?.isMuted != true &&
-              ref.read(meetingSessionProvider).isMicOn) {
-            unawaited(
-              ref.read(meetingSessionProvider.notifier).applyRemoteMute(),
-            );
-            _showRemoteMuteSnackBar();
+          if (!_hasMutedByHostBaseline) {
+            _hasMutedByHostBaseline = true;
+            _lastSeenMutedByHostAt = nextRow.mutedByHostAt;
+          } else {
+            final nextMutedAt = nextRow.mutedByHostAt;
+            final hasNewHostMute =
+                nextMutedAt != null &&
+                (_lastSeenMutedByHostAt == null ||
+                    nextMutedAt.isAfter(_lastSeenMutedByHostAt!));
+            if (hasNewHostMute) {
+              _lastSeenMutedByHostAt = nextMutedAt;
+              unawaited(
+                ref
+                    .read(meetingSessionProvider.notifier)
+                    .syncMicMutedFromRemote(muted: true),
+              );
+              if (!session.isHost) {
+                _showRemoteMuteSnackBar();
+              }
+            } else if (prevRow?.isMuted != nextRow.isMuted) {
+              unawaited(
+                ref
+                    .read(meetingSessionProvider.notifier)
+                    .syncMicMutedFromRemote(muted: nextRow.isMuted),
+              );
+            }
           }
           if (nextRow.isDenied && (prevRow?.isAdmitted ?? true)) {
             _exitWithBanner('You were removed from the meeting');
@@ -927,6 +1003,20 @@ class _InCallScreenState extends ConsumerState<InCallScreen>
                         isCompact: true,
                       ),
                     ),
+                  if (kDebugMode && _showDebugStats)
+                    _DebugStatsOverlay(
+                      snapshot: _debugStats,
+                      topOffset:
+                          safePadding.top +
+                          (isLandscape
+                              ? _landscapeTopOverlayHeight + 4
+                              : _portraitTopBarHeight + 4),
+                      leftInset: safePadding.left + 12,
+                      rightInset:
+                          safePadding.right +
+                          (isLandscape ? _landscapeRightRailWidth + 12 : 12),
+                      onClose: _toggleDebugStats,
+                    ),
                   if (isLandscape) ...[
                     _LandscapeTopOverlay(
                       title: meetingTitle,
@@ -934,6 +1024,7 @@ class _InCallScreenState extends ConsumerState<InCallScreen>
                       visible: controlsVisible,
                       duration: _animDuration,
                       curve: _animCurve,
+                      onTitleLongPress: kDebugMode ? _toggleDebugStats : null,
                     ),
                     _LandscapeRightControlRail(
                       visible: controlsVisible,
@@ -971,6 +1062,7 @@ class _InCallScreenState extends ConsumerState<InCallScreen>
                       visible: controlsVisible,
                       duration: _animDuration,
                       curve: _animCurve,
+                      onTitleLongPress: kDebugMode ? _toggleDebugStats : null,
                       onSwitchCamera: () => ref
                           .read(meetingSessionProvider.notifier)
                           .toggleCameraFacing(),
@@ -1139,6 +1231,7 @@ class _PortraitTopBarOverlay extends StatelessWidget {
     required this.onSwitchCamera,
     required this.onAudioOutput,
     required this.onOpenParticipants,
+    this.onTitleLongPress,
   });
 
   final String title;
@@ -1154,6 +1247,7 @@ class _PortraitTopBarOverlay extends StatelessWidget {
   final VoidCallback onSwitchCamera;
   final VoidCallback onAudioOutput;
   final VoidCallback onOpenParticipants;
+  final VoidCallback? onTitleLongPress;
 
   @override
   Widget build(BuildContext context) {
@@ -1193,22 +1287,26 @@ class _PortraitTopBarOverlay extends StatelessWidget {
                   child: Row(
                     children: [
                       Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Text(
-                              title,
-                              style: textStyles.titleMedium,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                            const SizedBox(height: 2),
-                            Text(
-                              Formatters.formatDuration(elapsed),
-                              style: textStyles.callTimer,
-                            ),
-                          ],
+                        child: GestureDetector(
+                          behavior: HitTestBehavior.opaque,
+                          onLongPress: onTitleLongPress,
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(
+                                title,
+                                style: textStyles.titleMedium,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                Formatters.formatDuration(elapsed),
+                                style: textStyles.callTimer,
+                              ),
+                            ],
+                          ),
                         ),
                       ),
                       IconButton(
@@ -1369,6 +1467,7 @@ class _LandscapeTopOverlay extends StatelessWidget {
     required this.visible,
     required this.duration,
     required this.curve,
+    this.onTitleLongPress,
   });
 
   final String title;
@@ -1376,6 +1475,7 @@ class _LandscapeTopOverlay extends StatelessWidget {
   final bool visible;
   final Duration duration;
   final Curve curve;
+  final VoidCallback? onTitleLongPress;
 
   @override
   Widget build(BuildContext context) {
@@ -1415,11 +1515,15 @@ class _LandscapeTopOverlay extends StatelessWidget {
                   children: [
                     ConstrainedBox(
                       constraints: const BoxConstraints(maxWidth: 260),
-                      child: Text(
-                        title,
-                        style: textStyles.titleSmall,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
+                      child: GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onLongPress: onTitleLongPress,
+                        child: Text(
+                          title,
+                          style: textStyles.titleSmall,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
                       ),
                     ),
                     const SizedBox(width: 10),
@@ -1864,6 +1968,103 @@ class _ParticipantGrid extends StatelessWidget {
       itemBuilder: (context, index) {
         return _buildTile(participants[index], isCompact: isLandscape);
       },
+    );
+  }
+}
+
+class _DebugStatsOverlay extends StatelessWidget {
+  const _DebugStatsOverlay({
+    required this.snapshot,
+    required this.topOffset,
+    required this.leftInset,
+    required this.rightInset,
+    required this.onClose,
+  });
+
+  final CallDebugStatsSnapshot? snapshot;
+  final double topOffset;
+  final double leftInset;
+  final double rightInset;
+  final VoidCallback onClose;
+
+  String _formatVideo(VideoTrackStatsEntry entry) {
+    final res = entry.width != null && entry.height != null
+        ? '${entry.width}x${entry.height}'
+        : '--';
+    final fps = entry.fps != null ? '${entry.fps}fps' : '--';
+    final kbps = '${entry.bitrateKbps.toStringAsFixed(0)}kbps';
+    final loss = 'loss:${entry.packetsLost}';
+    final rtt = entry.rttMs != null ? ' rtt:${entry.rttMs}ms' : '';
+    return '${entry.label}: $res $fps $kbps $loss$rtt';
+  }
+
+  String _formatAudio(AudioTrackStatsEntry entry) {
+    final kbps = '${entry.bitrateKbps.toStringAsFixed(0)}kbps';
+    return '${entry.label}: $kbps loss:${entry.packetsLost}';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.colors;
+    final textStyles = context.textStyles;
+    final current = snapshot;
+
+    return Positioned(
+      top: topOffset,
+      left: leftInset,
+      right: rightInset,
+      child: Container(
+        padding: const EdgeInsets.fromLTRB(12, 8, 8, 8),
+        decoration: BoxDecoration(
+          color: colors.callBackground.withValues(alpha: 0.85),
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: colors.outline.withValues(alpha: 0.5)),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    'Call Stats (Debug)',
+                    style: textStyles.labelMedium.copyWith(
+                      color: colors.primary,
+                    ),
+                  ),
+                ),
+                InkWell(
+                  onTap: onClose,
+                  child: Icon(
+                    Icons.close_rounded,
+                    size: 16,
+                    color: colors.onSurfaceVariant,
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 4),
+            if (current == null)
+              Text('Collecting stats...', style: textStyles.caption)
+            else ...[
+              if (current.outgoingVideo != null)
+                Text(
+                  _formatVideo(current.outgoingVideo!),
+                  style: textStyles.caption,
+                ),
+              for (final video in current.remoteVideos)
+                Text(_formatVideo(video), style: textStyles.caption),
+              for (final audio in current.audios)
+                Text(_formatAudio(audio), style: textStyles.caption),
+              if (current.outgoingVideo == null &&
+                  current.remoteVideos.isEmpty &&
+                  current.audios.isEmpty)
+                Text('No active media tracks', style: textStyles.caption),
+            ],
+          ],
+        ),
+      ),
     );
   }
 }

@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -6,6 +7,7 @@ import '../../../../core/theme/app_theme.dart';
 import '../../../../core/utils/extensions.dart';
 import '../../../../core/widgets/app_empty_state.dart';
 import '../../../../core/widgets/app_user_avatar.dart';
+import '../../../auth/providers/auth_provider.dart';
 import '../../data/models/meeting_participant.dart';
 import '../../providers/meeting_session_provider.dart';
 
@@ -153,6 +155,18 @@ class _ParticipantsSheetState extends ConsumerState<ParticipantsSheet> {
   @override
   Widget build(BuildContext context) {
     final session = ref.watch(meetingSessionProvider);
+    final authUserId = ref.watch(authControllerProvider).asData?.value?.id;
+    final liveMeeting = session.meetingId.isNotEmpty
+        ? ref.watch(meetingStatusProvider(session.meetingId)).asData?.value
+        : null;
+    final effectiveHostId =
+        liveMeeting != null && liveMeeting.hostId.isNotEmpty
+        ? liveMeeting.hostId
+        : session.hostId;
+    final isHost =
+        authUserId != null &&
+        authUserId.isNotEmpty &&
+        effectiveHostId == authUserId;
     final colors = context.colors;
     final textStyles = context.textStyles;
 
@@ -165,8 +179,14 @@ class _ParticipantsSheetState extends ConsumerState<ParticipantsSheet> {
           participant.email.toLowerCase().contains(q);
     }).toList();
 
-    final waiting = session.isHost
-        ? session.waitingRequests
+    final waiting = isHost
+        ? (session.meetingId.isNotEmpty
+              ? ref
+                        .watch(waitingRequestsProvider(session.meetingId))
+                        .asData
+                        ?.value ??
+                    session.waitingRequests
+              : session.waitingRequests)
         : const <MeetingParticipant>[];
     final raisedHandsCount = session.participants
         .where((p) => p.isHandRaised)
@@ -235,6 +255,7 @@ class _ParticipantsSheetState extends ConsumerState<ParticipantsSheet> {
                               children: [
                                 AppUserAvatar(
                                   nameOrEmail: person.name,
+                                  avatarUrl: person.avatarUrl,
                                   radius: 16,
                                 ),
                                 const SizedBox(width: 10),
@@ -337,8 +358,17 @@ class _ParticipantsSheetState extends ConsumerState<ParticipantsSheet> {
                         separatorBuilder: (_, _) => const SizedBox(height: 4),
                         itemBuilder: (context, index) {
                           final participant = filtered[index];
-                          final showHostMenu =
-                              session.isHost && !participant.isSelf;
+                          final isSelf =
+                              authUserId != null && authUserId.isNotEmpty
+                              ? participant.userId == authUserId
+                              : participant.isSelf;
+                          final showHostMenu = isHost && !isSelf;
+                          if (kDebugMode) {
+                            debugPrint(
+                              'ParticipantsSheet row userId=${participant.userId} '
+                              'isHost=$isHost showMenu=$showHostMenu',
+                            );
+                          }
                           return _ParticipantRow(
                             participant: participant,
                             showHostMenu: showHostMenu,
@@ -383,7 +413,10 @@ class _ParticipantRow extends StatelessWidget {
 
     return ListTile(
       contentPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-      leading: AppUserAvatar(nameOrEmail: participant.name),
+      leading: AppUserAvatar(
+        nameOrEmail: participant.name,
+        avatarUrl: participant.avatarUrl,
+      ),
       title: Text(
         participant.name,
         style: textStyles.titleSmall,
@@ -425,6 +458,11 @@ class _ParticipantRow extends StatelessWidget {
           if (showHostMenu && onSelected != null)
             PopupMenuButton<_ParticipantMenuAction>(
               tooltip: 'Participant actions',
+              padding: EdgeInsets.zero,
+              icon: Icon(
+                Icons.more_vert_rounded,
+                color: colors.onSurface,
+              ),
               onSelected: onSelected,
               itemBuilder: (context) => [
                 PopupMenuItem<_ParticipantMenuAction>(

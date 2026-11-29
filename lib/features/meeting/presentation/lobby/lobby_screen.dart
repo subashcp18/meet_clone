@@ -133,7 +133,7 @@ class _LobbyScreenState extends ConsumerState<LobbyScreen> {
         CameraCaptureOptions(
           cameraPosition:
               isFrontCamera ? CameraPosition.front : CameraPosition.back,
-          params: VideoParametersPresets.h360_169,
+          params: VideoParametersPresets.h720_169,
         ),
       );
       await track.start();
@@ -497,6 +497,7 @@ class _LobbyScreenState extends ConsumerState<LobbyScreen> {
                           ],
                           _CameraPreviewCard(
                             userEmail: authEmail,
+                            userAvatarUrl: authUser?.avatarUrl,
                             isMicOn: session.isMicOn,
                             isCameraOn: session.isCameraOn,
                             isFrontCamera: session.isFrontCamera,
@@ -640,11 +641,13 @@ class _CameraPreviewCard extends StatelessWidget {
     required this.isFrontCamera,
     required this.onToggleMic,
     required this.onToggleCamera,
+    this.userAvatarUrl,
     this.previewTrack,
     this.overlayText,
   });
 
   final String userEmail;
+  final String? userAvatarUrl;
   final bool isMicOn;
   final bool isCameraOn;
   final bool isFrontCamera;
@@ -675,12 +678,26 @@ class _CameraPreviewCard extends StatelessWidget {
           fit: StackFit.expand,
           children: [
             if (showLiveVideo)
-              VideoTrackRenderer(
-                previewTrack!,
-                fit: VideoViewFit.cover,
-                mirrorMode: isFrontCamera
-                    ? VideoViewMirrorMode.mirror
-                    : VideoViewMirrorMode.off,
+              LayoutBuilder(
+                builder: (context, constraints) {
+                  if (!constraints.hasBoundedWidth ||
+                      !constraints.hasBoundedHeight ||
+                      constraints.maxWidth <= 0 ||
+                      constraints.maxHeight <= 0) {
+                    return const SizedBox.shrink();
+                  }
+                  return SizedBox(
+                    width: constraints.maxWidth,
+                    height: constraints.maxHeight,
+                    child: VideoTrackRenderer(
+                      previewTrack!,
+                      fit: VideoViewFit.cover,
+                      mirrorMode: isFrontCamera
+                          ? VideoViewMirrorMode.mirror
+                          : VideoViewMirrorMode.off,
+                    ),
+                  );
+                },
               )
             else
               Center(
@@ -689,6 +706,7 @@ class _CameraPreviewCard extends StatelessWidget {
                   children: [
                     AppUserAvatar(
                       nameOrEmail: userEmail,
+                      avatarUrl: userAvatarUrl,
                       radius: 44,
                       backgroundColor: isCameraOn
                           ? colors.primary

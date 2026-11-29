@@ -458,7 +458,11 @@ class MockCallStore {
     if (idx < 0) {
       return;
     }
-    list[idx] = list[idx].copyWith(isMuted: true, isSpeaking: false);
+    list[idx] = list[idx].copyWith(
+      isMuted: true,
+      isSpeaking: false,
+      mutedByHostAt: DateTime.now(),
+    );
     _notifyParticipants(meetingId);
   }
 

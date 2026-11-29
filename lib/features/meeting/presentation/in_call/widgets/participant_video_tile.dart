@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:livekit_client/livekit_client.dart';
 
@@ -61,42 +63,57 @@ class ParticipantVideoTile extends StatelessWidget {
         fit: StackFit.expand,
         children: [
           if (showLiveVideo)
-            VideoTrackRenderer(
-              videoTrack!,
-              fit: VideoViewFit.cover,
-              mirrorMode: mirrorVideo
-                  ? VideoViewMirrorMode.mirror
-                  : VideoViewMirrorMode.off,
+            Positioned.fill(
+              child: LayoutBuilder(
+                builder: (context, constraints) {
+                  if (!constraints.hasBoundedWidth ||
+                      !constraints.hasBoundedHeight ||
+                      constraints.maxWidth <= 0 ||
+                      constraints.maxHeight <= 0) {
+                    return const SizedBox.shrink();
+                  }
+                  return SizedBox(
+                    width: constraints.maxWidth,
+                    height: constraints.maxHeight,
+                    child: VideoTrackRenderer(
+                      videoTrack!,
+                      fit: VideoViewFit.cover,
+                      mirrorMode: mirrorVideo
+                          ? VideoViewMirrorMode.mirror
+                          : VideoViewMirrorMode.off,
+                    ),
+                  );
+                },
+              ),
             )
           else
-            Center(
-              child: Padding(
-                padding: const EdgeInsets.all(12),
-                child: FittedBox(
-                  fit: BoxFit.scaleDown,
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      AppUserAvatar(
-                        nameOrEmail: participant.name,
-                        radius: isCompact ? 20 : 28,
-                        backgroundColor: participant.isVideoOn
-                            ? colorScheme.primaryContainer
-                            : colorScheme.surfaceContainerHigh,
-                        foregroundColor: participant.isVideoOn
-                            ? colorScheme.onPrimaryContainer
-                            : colors.onSurfaceVariant,
-                      ),
-                      if (!participant.isVideoOn && !isCompact) ...[
-                        const SizedBox(height: 6),
-                        Text(
-                          'Camera off',
-                          style: textStyles.caption,
-                        ),
-                      ],
-                    ],
-                  ),
-                ),
+            Positioned.fill(
+              child: LayoutBuilder(
+                builder: (context, constraints) {
+                  final maxW = constraints.maxWidth.isFinite
+                      ? constraints.maxWidth
+                      : 120.0;
+                  final maxH = constraints.maxHeight.isFinite
+                      ? constraints.maxHeight
+                      : 120.0;
+                  final shortestSide = math.min(maxW, maxH);
+                  final minRadius = isCompact ? 16.0 : 22.0;
+                  final maxRadius = isCompact ? 32.0 : 56.0;
+                  final avatarRadius = (shortestSide * 0.24).clamp(
+                    minRadius,
+                    maxRadius,
+                  );
+
+                  return Center(
+                    child: AppUserAvatar(
+                      nameOrEmail: participant.name,
+                      avatarUrl: participant.avatarUrl,
+                      radius: avatarRadius,
+                      backgroundColor: colorScheme.primaryContainer,
+                      foregroundColor: colorScheme.onPrimaryContainer,
+                    ),
+                  );
+                },
               ),
             ),
           if (isPinned)

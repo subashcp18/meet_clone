@@ -14,6 +14,7 @@ abstract class MeetingParticipant with _$MeetingParticipant {
     DateTime? joinedAt,
     DateTime? leftAt,
     DateTime? lastSeenAt,
+    DateTime? mutedByHostAt,
     @Default(false) bool isMuted,
     @Default(false) bool isCameraOff,
     @Default(false) bool handRaised,

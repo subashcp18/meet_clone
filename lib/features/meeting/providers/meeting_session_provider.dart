@@ -199,19 +199,28 @@ class MeetingSessionNotifier extends _$MeetingSessionNotifier {
     await _syncMyState(isMuted: !actualMic);
   }
 
-  Future<void> applyRemoteMute() async {
+  Future<void> syncMicMutedFromRemote({required bool muted}) async {
+    final nextMic = !muted;
     final roomNotifier = ref.read(roomControllerProvider.notifier);
     final roomState = ref.read(roomControllerProvider).asData?.value;
-    if (roomState != null && !roomState.isMockMode && roomState.isConnected) {
+    if (muted &&
+        roomState != null &&
+        !roomState.isMockMode &&
+        roomState.isConnected &&
+        roomState.isMicrophoneEnabled) {
       await roomNotifier.setMicrophoneEnabled(false);
     }
-    state = state.copyWith(
-      isMicOn: false,
-      participants: _updateSelf(
-        (self) => self.copyWith(isMuted: true),
-      ),
-    );
-    await _syncMyState(isMuted: true);
+    if (state.isMicOn != nextMic) {
+      state = state.copyWith(
+        isMicOn: nextMic,
+        participants: _updateSelf(
+          (self) => self.copyWith(isMuted: muted),
+        ),
+      );
+    }
+    if (muted) {
+      await _syncMyState(isMuted: true);
+    }
   }
 
   Future<void> toggleCamera() async {

@@ -43,6 +43,53 @@ class ParticipantTrackInfo {
 }
 
 @immutable
+class VideoTrackStatsEntry {
+  const VideoTrackStatsEntry({
+    required this.label,
+    this.width,
+    this.height,
+    this.fps,
+    this.bitrateKbps = 0,
+    this.packetsLost = 0,
+    this.rttMs,
+  });
+
+  final String label;
+  final int? width;
+  final int? height;
+  final int? fps;
+  final double bitrateKbps;
+  final int packetsLost;
+  final int? rttMs;
+}
+
+@immutable
+class AudioTrackStatsEntry {
+  const AudioTrackStatsEntry({
+    required this.label,
+    this.bitrateKbps = 0,
+    this.packetsLost = 0,
+  });
+
+  final String label;
+  final double bitrateKbps;
+  final int packetsLost;
+}
+
+@immutable
+class CallDebugStatsSnapshot {
+  const CallDebugStatsSnapshot({
+    this.outgoingVideo,
+    this.remoteVideos = const <VideoTrackStatsEntry>[],
+    this.audios = const <AudioTrackStatsEntry>[],
+  });
+
+  final VideoTrackStatsEntry? outgoingVideo;
+  final List<VideoTrackStatsEntry> remoteVideos;
+  final List<AudioTrackStatsEntry> audios;
+}
+
+@immutable
 class RoomControllerState {
   const RoomControllerState({
     this.room,
@@ -56,7 +103,7 @@ class RoomControllerState {
     this.hasConnectedOnce = false,
     this.isMicrophoneEnabled = false,
     this.isCameraEnabled = false,
-    this.remoteMuteSequence = 0,
+    this.silentMicMuteSequence = 0,
     this.disconnectReason,
     this.errorMessage,
     this.isMockMode = true,
@@ -73,7 +120,7 @@ class RoomControllerState {
   final bool hasConnectedOnce;
   final bool isMicrophoneEnabled;
   final bool isCameraEnabled;
-  final int remoteMuteSequence;
+  final int silentMicMuteSequence;
   final DisconnectReason? disconnectReason;
   final String? errorMessage;
   final bool isMockMode;
@@ -94,7 +141,7 @@ class RoomControllerState {
     bool? hasConnectedOnce,
     bool? isMicrophoneEnabled,
     bool? isCameraEnabled,
-    int? remoteMuteSequence,
+    int? silentMicMuteSequence,
     DisconnectReason? disconnectReason,
     bool clearDisconnectReason = false,
     String? errorMessage,
@@ -115,7 +162,8 @@ class RoomControllerState {
       hasConnectedOnce: hasConnectedOnce ?? this.hasConnectedOnce,
       isMicrophoneEnabled: isMicrophoneEnabled ?? this.isMicrophoneEnabled,
       isCameraEnabled: isCameraEnabled ?? this.isCameraEnabled,
-      remoteMuteSequence: remoteMuteSequence ?? this.remoteMuteSequence,
+      silentMicMuteSequence:
+          silentMicMuteSequence ?? this.silentMicMuteSequence,
       disconnectReason: clearDisconnectReason
           ? null
           : (disconnectReason ?? this.disconnectReason),
@@ -127,6 +175,13 @@ class RoomControllerState {
   }
 }
 
+class _ByteSample {
+  const _ByteSample({required this.bytes, required this.timestamp});
+
+  final num bytes;
+  final num timestamp;
+}
+
 @Riverpod(keepAlive: true)
 class RoomController extends _$RoomController {
   Room? _room;
@@ -136,6 +191,7 @@ class RoomController extends _$RoomController {
   bool _isLocalMuteInFlight = false;
   bool _cameraWasOnBeforeBackground = false;
   bool _connectInFlight = false;
+  final Map<String, _ByteSample> _prevByteSamples = {};
 
   @override
   FutureOr<RoomControllerState> build() {
@@ -147,7 +203,8 @@ class RoomController extends _$RoomController {
   }
 
   RoomControllerState get _current =>
-      state.asData?.value ?? RoomControllerState(isMockMode: ref.read(useMockApiProvider));
+      state.asData?.value ??
+      RoomControllerState(isMockMode: ref.read(useMockApiProvider));
 
   void _emit(RoomControllerState next) {
     state = AsyncData(next);
@@ -237,15 +294,27 @@ class RoomController extends _$RoomController {
           defaultCameraCaptureOptions: CameraCaptureOptions(
             cameraPosition:
                 isFrontCamera ? CameraPosition.front : CameraPosition.back,
-            params: VideoParametersPresets.h360_169,
+            params: VideoParametersPresets.h720_169,
           ),
-          defaultVideoPublishOptions: const VideoPublishOptions(
+          defaultVideoPublishOptions: VideoPublishOptions(
             simulcast: true,
+            videoEncoding: VideoParametersPresets.h720_169.encoding,
+            videoSimulcastLayers: const [
+              VideoParametersPresets.h180_169,
+              VideoParametersPresets.h360_169,
+              VideoParametersPresets.h720_169,
+            ],
           ),
           defaultAudioCaptureOptions: const AudioCaptureOptions(
             echoCancellation: true,
             noiseSuppression: true,
             autoGainControl: true,
+            highPassFilter: true,
+          ),
+          defaultAudioPublishOptions: const AudioPublishOptions(
+            encoding: AudioEncoding.presetMusic,
+            dtx: true,
+            red: true,
           ),
           defaultAudioOutputOptions: AudioOutputOptions(
             speakerOn: audioRoute == CallAudioRoute.speaker,
@@ -373,9 +442,6 @@ class RoomController extends _$RoomController {
   }
 
   void applyPinFilter(String? pinnedIdentity) {
-    if (_pinnedIdentity == pinnedIdentity && _room == null) {
-      return;
-    }
     _pinnedIdentity = pinnedIdentity;
     final room = _room;
     if (room == null || _current.isMockMode) {
@@ -389,12 +455,38 @@ class RoomController extends _$RoomController {
           continue;
         }
         if (keepVideo) {
-          unawaited(pub.enable());
+          unawaited(_restoreRemoteVideoPublication(pub, isPinned: pinnedIdentity != null));
         } else {
-          unawaited(pub.disable());
+          unawaited(_pauseAndUnsubscribeRemoteVideoPublication(pub));
         }
       }
     }
+  }
+
+  Future<void> _restoreRemoteVideoPublication(
+    RemoteTrackPublication pub, {
+    required bool isPinned,
+  }) async {
+    try {
+      if (!pub.subscribed) {
+        await pub.subscribe();
+      }
+      await pub.enable();
+      if (isPinned) {
+        await pub.setVideoQuality(VideoQuality.HIGH);
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _pauseAndUnsubscribeRemoteVideoPublication(
+    RemoteTrackPublication pub,
+  ) async {
+    try {
+      await pub.disable();
+      if (pub.subscribed) {
+        await pub.unsubscribe();
+      }
+    } catch (_) {}
   }
 
   Future<void> handleAppLifecyclePaused({required bool isCameraOn}) async {
@@ -436,8 +528,174 @@ class RoomController extends _$RoomController {
     _isDisconnecting = true;
     _pinnedIdentity = null;
     _cameraWasOnBeforeBackground = false;
+    _prevByteSamples.clear();
     await _cleanupRoom();
     _emit(RoomControllerState(isMockMode: ref.read(useMockApiProvider)));
+  }
+
+  Future<CallDebugStatsSnapshot?> collectDebugStats() async {
+    if (!kDebugMode) {
+      return null;
+    }
+    final room = _room;
+    if (room == null || _current.isMockMode) {
+      return const CallDebugStatsSnapshot();
+    }
+
+    int? sharedRttMs;
+    VideoTrackStatsEntry? outgoingVideo;
+    final remoteVideos = <VideoTrackStatsEntry>[];
+    final audios = <AudioTrackStatsEntry>[];
+
+    final local = room.localParticipant;
+    if (local != null) {
+      final localAudio =
+          local.getTrackPublicationBySource(TrackSource.microphone)?.track;
+      if (localAudio is LocalAudioTrack) {
+        try {
+          final stats = await localAudio.getSenderStats();
+          if (stats != null) {
+            if (stats.roundTripTime != null) {
+              sharedRttMs ??= (stats.roundTripTime! * 1000).round();
+            }
+            final kbps = _computeKbps(
+              'local_audio_${stats.streamId}',
+              stats.bytesSent,
+              stats.timestamp,
+            );
+            audios.add(
+              AudioTrackStatsEntry(
+                label: 'Out Mic',
+                bitrateKbps: kbps,
+                packetsLost: stats.packetsLost?.toInt() ?? 0,
+              ),
+            );
+          }
+        } catch (_) {}
+      }
+
+      final localVideo =
+          local.getTrackPublicationBySource(TrackSource.camera)?.track;
+      if (localVideo is LocalVideoTrack) {
+        try {
+          final list = await localVideo.getSenderStats();
+          if (list.isNotEmpty) {
+            double totalKbps = 0;
+            int totalLoss = 0;
+            int? bestW;
+            int? bestH;
+            int? bestFps;
+            int? rttMs;
+            for (final s in list) {
+              totalKbps += _computeKbps(
+                'local_video_${s.rid ?? s.streamId}',
+                s.bytesSent,
+                s.timestamp,
+              );
+              totalLoss += s.packetsLost?.toInt() ?? 0;
+              final w = s.frameWidth?.toInt();
+              final h = s.frameHeight?.toInt();
+              if (w != null && h != null && (bestW == null || w > bestW)) {
+                bestW = w;
+                bestH = h;
+                bestFps = s.framesPerSecond?.round();
+              }
+              if (s.roundTripTime != null) {
+                rttMs ??= (s.roundTripTime! * 1000).round();
+              }
+            }
+            sharedRttMs ??= rttMs;
+            outgoingVideo = VideoTrackStatsEntry(
+              label: 'Out Video',
+              width: bestW,
+              height: bestH,
+              fps: bestFps,
+              bitrateKbps: totalKbps,
+              packetsLost: totalLoss,
+              rttMs: rttMs ?? sharedRttMs,
+            );
+          }
+        } catch (_) {}
+      }
+    }
+
+    for (final remote in room.remoteParticipants.values) {
+      final displayLabel =
+          remote.name.isNotEmpty ? remote.name : remote.identity;
+      final remoteVideo =
+          remote.getTrackPublicationBySource(TrackSource.camera)?.track;
+      if (remoteVideo is RemoteVideoTrack) {
+        try {
+          final stats = await remoteVideo.getReceiverStats();
+          if (stats != null) {
+            final kbps = _computeKbps(
+              'remote_video_${remote.identity}_${stats.streamId}',
+              stats.bytesReceived,
+              stats.timestamp,
+            );
+            remoteVideos.add(
+              VideoTrackStatsEntry(
+                label: displayLabel,
+                width: stats.frameWidth?.toInt(),
+                height: stats.frameHeight?.toInt(),
+                fps: stats.framesPerSecond?.round(),
+                bitrateKbps: kbps,
+                packetsLost: stats.packetsLost?.toInt() ?? 0,
+                rttMs: sharedRttMs,
+              ),
+            );
+          }
+        } catch (_) {}
+      }
+
+      final remoteAudio =
+          remote.getTrackPublicationBySource(TrackSource.microphone)?.track;
+      if (remoteAudio is RemoteAudioTrack) {
+        try {
+          final stats = await remoteAudio.getReceiverStats();
+          if (stats != null) {
+            final kbps = _computeKbps(
+              'remote_audio_${remote.identity}_${stats.streamId}',
+              stats.bytesReceived,
+              stats.timestamp,
+            );
+            audios.add(
+              AudioTrackStatsEntry(
+                label: 'In $displayLabel',
+                bitrateKbps: kbps,
+                packetsLost: stats.packetsLost?.toInt() ?? 0,
+              ),
+            );
+          }
+        } catch (_) {}
+      }
+    }
+
+    return CallDebugStatsSnapshot(
+      outgoingVideo: outgoingVideo,
+      remoteVideos: remoteVideos,
+      audios: audios,
+    );
+  }
+
+  double _computeKbps(String key, num? bytes, num timestamp) {
+    if (bytes == null) {
+      return 0;
+    }
+    final prev = _prevByteSamples[key];
+    _prevByteSamples[key] = _ByteSample(bytes: bytes, timestamp: timestamp);
+    if (prev == null) {
+      return 0;
+    }
+    final dtMs = timestamp - prev.timestamp;
+    final dBytes = bytes - prev.bytes;
+    if (dtMs <= 0 || dBytes < 0) {
+      return 0;
+    }
+    final bitsPerSecond = kIsWeb
+        ? (dBytes * 8) / dtMs
+        : (dBytes * 8 * 1000) / dtMs;
+    return bitsPerSecond / 1000.0;
   }
 
   Future<bool> _safeSetMicEnabled(Room room, bool enabled) async {
@@ -485,7 +743,7 @@ class RoomController extends _$RoomController {
         cameraCaptureOptions: CameraCaptureOptions(
           cameraPosition:
               isFrontCamera ? CameraPosition.front : CameraPosition.back,
-          params: VideoParametersPresets.h360_169,
+          params: VideoParametersPresets.h720_169,
         ),
       );
       return enabled;
@@ -549,7 +807,7 @@ class RoomController extends _$RoomController {
             !_isLocalMuteInFlight) {
           _refreshRoomSnapshot(
             isMicrophoneEnabled: false,
-            remoteMuteSequence: _current.remoteMuteSequence + 1,
+            silentMicMuteSequence: _current.silentMicMuteSequence + 1,
           );
           return;
         }
@@ -593,7 +851,7 @@ class RoomController extends _$RoomController {
     bool? hasConnectedOnce,
     bool? isMicrophoneEnabled,
     bool? isCameraEnabled,
-    int? remoteMuteSequence,
+    int? silentMicMuteSequence,
     Set<String>? activeSpeakerIdsOverride,
     bool clearDisconnectReason = false,
     bool clearErrorMessage = false,
@@ -621,7 +879,8 @@ class RoomController extends _$RoomController {
     _emit(
       _current.copyWith(
         room: room,
-        connectionStatus: connectionStatus ?? _mapConnectionState(room.connectionState),
+        connectionStatus:
+            connectionStatus ?? _mapConnectionState(room.connectionState),
         localParticipant: local,
         remoteParticipants: remoteMap,
         activeSpeakerIds: activeIds,
@@ -630,7 +889,7 @@ class RoomController extends _$RoomController {
         isMicrophoneEnabled:
             isMicrophoneEnabled ?? local?.isMicrophoneEnabled() ?? false,
         isCameraEnabled: isCameraEnabled ?? local?.isCameraEnabled() ?? false,
-        remoteMuteSequence: remoteMuteSequence,
+        silentMicMuteSequence: silentMicMuteSequence,
         clearDisconnectReason: clearDisconnectReason,
         clearErrorMessage: clearErrorMessage,
       ),
@@ -658,7 +917,8 @@ class RoomController extends _$RoomController {
       isVideoMuted: isVideoMuted,
       isAudioMuted: isAudioMuted,
       isScreenShare: participant.isScreenShareEnabled(),
-      isSpeaking: activeIds.contains(participant.identity) || participant.isSpeaking,
+      isSpeaking:
+          activeIds.contains(participant.identity) || participant.isSpeaking,
     );
   }
 
