@@ -6,6 +6,7 @@ import 'package:permission_handler/permission_handler.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 
 import '../../../core/network/supabase_provider.dart';
+import '../../../core/services/sound_service.dart';
 import '../data/repositories/livekit_token_repository.dart';
 
 part 'room_provider.g.dart';
@@ -191,6 +192,8 @@ class RoomController extends _$RoomController {
   bool _isLocalMuteInFlight = false;
   bool _cameraWasOnBeforeBackground = false;
   bool _connectInFlight = false;
+  Set<String> _initialPeerIdentities = const <String>{};
+  DateTime? _initialSnapshotDeadline;
   final Map<String, _ByteSample> _prevByteSamples = {};
 
   @override
@@ -253,6 +256,8 @@ class RoomController extends _$RoomController {
     _connectInFlight = true;
     _isDisconnecting = false;
     _pinnedIdentity = null;
+    _initialPeerIdentities = const <String>{};
+    _initialSnapshotDeadline = null;
 
     try {
       await _cleanupRoom();
@@ -331,6 +336,7 @@ class RoomController extends _$RoomController {
         connectOptions: const ConnectOptions(autoSubscribe: true),
       );
 
+      _captureInitialPeerSnapshot(room);
       await applyAudioRoute(audioRoute);
 
       var micEnabled = false;
@@ -433,6 +439,9 @@ class RoomController extends _$RoomController {
       return;
     }
     try {
+      await ref
+          .read(soundServiceProvider)
+          .updateAudioRoute(isSpeakerOn: route == CallAudioRoute.speaker);
       if (Hardware.instance.canSwitchSpeakerphone) {
         await Hardware.instance.setSpeakerphoneOn(
           route == CallAudioRoute.speaker,
@@ -528,9 +537,40 @@ class RoomController extends _$RoomController {
     _isDisconnecting = true;
     _pinnedIdentity = null;
     _cameraWasOnBeforeBackground = false;
+    _initialPeerIdentities = const <String>{};
+    _initialSnapshotDeadline = null;
     _prevByteSamples.clear();
     await _cleanupRoom();
     _emit(RoomControllerState(isMockMode: ref.read(useMockApiProvider)));
+  }
+
+  void _captureInitialPeerSnapshot(Room room) {
+    _initialPeerIdentities = room.remoteParticipants.keys.toSet();
+    _initialSnapshotDeadline = DateTime.now().add(const Duration(seconds: 1));
+  }
+
+  bool _shouldPlayParticipantEventSound(Participant participant) {
+    final room = _room;
+    if (_isDisconnecting || room == null) {
+      return false;
+    }
+    if (_current.connectionStatus != RoomConnectionStatus.connected ||
+        room.connectionState != ConnectionState.connected) {
+      return false;
+    }
+    final local = room.localParticipant;
+    if (local != null &&
+        (participant.identity == local.identity ||
+            participant.sid == local.sid)) {
+      return false;
+    }
+    final deadline = _initialSnapshotDeadline;
+    if (deadline != null &&
+        DateTime.now().isBefore(deadline) &&
+        _initialPeerIdentities.contains(participant.identity)) {
+      return false;
+    }
+    return true;
   }
 
   Future<CallDebugStatsSnapshot?> collectDebugStats() async {
@@ -774,11 +814,17 @@ class RoomController extends _$RoomController {
     _roomListener = listener;
 
     listener
-      ..on<ParticipantConnectedEvent>((_) {
+      ..on<ParticipantConnectedEvent>((event) {
+        if (_shouldPlayParticipantEventSound(event.participant)) {
+          unawaited(ref.read(soundServiceProvider).playParticipantChange());
+        }
         applyPinFilter(_pinnedIdentity);
         _refreshRoomSnapshot();
       })
-      ..on<ParticipantDisconnectedEvent>((_) {
+      ..on<ParticipantDisconnectedEvent>((event) {
+        if (_shouldPlayParticipantEventSound(event.participant)) {
+          unawaited(ref.read(soundServiceProvider).playParticipantChange());
+        }
         _refreshRoomSnapshot();
       })
       ..on<TrackPublishedEvent>((_) {
@@ -826,13 +872,25 @@ class RoomController extends _$RoomController {
         );
       })
       ..on<RoomReconnectedEvent>((_) {
+        final activeRoom = _room;
+        if (activeRoom != null) {
+          _captureInitialPeerSnapshot(activeRoom);
+        }
         _refreshRoomSnapshot(
           connectionStatus: RoomConnectionStatus.connected,
         );
       })
       ..on<RoomDisconnectedEvent>((event) {
-        if (_isDisconnecting) {
+        final wasDisconnecting = _isDisconnecting;
+        _isDisconnecting = true;
+        _initialPeerIdentities = const <String>{};
+        _initialSnapshotDeadline = null;
+        if (wasDisconnecting) {
           return;
+        }
+        if (event.reason == DisconnectReason.participantRemoved ||
+            event.reason == DisconnectReason.roomDeleted) {
+          unawaited(ref.read(soundServiceProvider).disposePlayers());
         }
         _emit(
           _current.copyWith(

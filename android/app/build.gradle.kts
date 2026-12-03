@@ -5,7 +5,7 @@ plugins {
 }
 
 android {
-    namespace = "com.example.meet_clone"
+    namespace = "com.meet.clone"
     compileSdk = flutter.compileSdkVersion
     ndkVersion = flutter.ndkVersion
 
@@ -19,7 +19,7 @@ android {
     }
 
     defaultConfig {
-        applicationId = "com.example.meet_clone"
+        applicationId = "com.meet.clone"
         minSdk = flutter.minSdkVersion
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode

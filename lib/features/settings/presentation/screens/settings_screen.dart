@@ -218,6 +218,18 @@ class SettingsScreen extends ConsumerWidget {
                       'Adjust video resolution on metered networks',
                     ),
                   ),
+                  const Divider(height: 1),
+                  SwitchListTile(
+                    value: settings.soundEffectsEnabled,
+                    onChanged: (value) => ref
+                        .read(settingsProvider.notifier)
+                        .setSoundEffectsEnabled(value),
+                    secondary: const Icon(Icons.volume_up_outlined),
+                    title: const Text('Sound effects'),
+                    subtitle: const Text(
+                      'Play sounds when people join, leave, or ask to join',
+                    ),
+                  ),
                 ],
               ),
             ),

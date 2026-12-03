@@ -1,4 +1,4 @@
-package com.example.meet_clone
+package com.meet.clone
 
 import io.flutter.embedding.android.FlutterActivity
 

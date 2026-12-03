@@ -1,3 +1,6 @@
+import 'dart:async';
+
+import 'package:audioplayers/audioplayers.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -6,9 +9,13 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'package:meet_clone/app.dart';
+import 'package:meet_clone/core/constants/asset_paths.dart';
 import 'package:meet_clone/core/network/api_exception.dart';
 import 'package:meet_clone/core/network/api_result.dart';
+import 'package:meet_clone/core/services/sound_service.dart';
 import 'package:meet_clone/core/theme/theme_provider.dart';
+import 'package:meet_clone/features/settings/presentation/screens/settings_screen.dart';
+import 'package:meet_clone/features/settings/providers/settings_provider.dart';
 import 'package:meet_clone/core/utils/qr_payload.dart';
 import 'package:meet_clone/core/utils/validators.dart';
 import 'package:meet_clone/features/auth/data/models/profile.dart';
@@ -771,6 +778,251 @@ void main() {
       expect(find.text('Scan QR code'), findsOneWidget);
     },
   );
+
+  test('SoundService preloads, configures non-exclusive audio context, rate-limits, and respects toggle', () async {
+    var enabled = true;
+    var now = DateTime(2026, 1, 1, 12, 0, 0);
+    final backend = _FakeSoundBackend();
+    final service = SoundService(
+      isEnabled: () => enabled,
+      backend: backend,
+      clock: () => now,
+    );
+
+    await service.playParticipantChange();
+    expect(backend.played, isEmpty);
+
+    await service.preload(isSpeakerOn: true);
+    expect(service.isActive, isTrue);
+    expect(
+      backend.prepared[CallSoundEffect.participantChange]?.assetPath,
+      AssetPaths.soundParticipantChange,
+    );
+    expect(
+      backend.prepared[CallSoundEffect.participantChange]?.volume,
+      SoundService.participantChangeVolume,
+    );
+    expect(
+      backend.prepared[CallSoundEffect.joinRequest]?.assetPath,
+      AssetPaths.soundJoinRequest,
+    );
+    expect(
+      backend.prepared[CallSoundEffect.joinRequest]?.volume,
+      SoundService.joinRequestVolume,
+    );
+
+    final ctx = SoundService.buildCallAudioContext(isSpeakerOn: true);
+    expect(ctx.android.audioFocus, AndroidAudioFocus.none);
+    expect(
+      ctx.android.usageType,
+      AndroidUsageType.voiceCommunicationSignalling,
+    );
+    expect(ctx.iOS.category, AVAudioSessionCategory.playAndRecord);
+    expect(ctx.iOS.options, contains(AVAudioSessionOptions.mixWithOthers));
+
+    await service.playParticipantChange();
+    now = now.add(const Duration(milliseconds: 200));
+    await service.playParticipantChange();
+    await service.playJoinRequest();
+    expect(backend.played, [
+      CallSoundEffect.participantChange,
+      CallSoundEffect.joinRequest,
+    ]);
+
+    now = now.add(const Duration(milliseconds: 500));
+    await service.playParticipantChange();
+    expect(backend.played, [
+      CallSoundEffect.participantChange,
+      CallSoundEffect.joinRequest,
+      CallSoundEffect.participantChange,
+    ]);
+
+    enabled = false;
+    now = now.add(const Duration(seconds: 1));
+    await service.playParticipantChange();
+    expect(backend.played.length, 3);
+
+    backend.throwOnPlay = true;
+    enabled = true;
+    now = now.add(const Duration(seconds: 1));
+    await expectLater(service.playParticipantChange(), completes);
+
+    await service.disposePlayers();
+    expect(service.isActive, isFalse);
+    expect(backend.disposedCount, 1);
+  });
+
+  testWidgets('SettingsScreen toggles and persists soundEffectsEnabled', (
+    WidgetTester tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    final container = ProviderContainer(
+      overrides: [sharedPreferencesProvider.overrideWithValue(prefs)],
+    );
+    addTearDown(container.dispose);
+
+    expect(container.read(settingsProvider).soundEffectsEnabled, isTrue);
+
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: const MaterialApp(home: SettingsScreen()),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final switchTile = find.widgetWithText(SwitchListTile, 'Sound effects');
+    expect(switchTile, findsOneWidget);
+    expect(
+      find.text('Play sounds when people join, leave, or ask to join'),
+      findsOneWidget,
+    );
+
+    await tester.scrollUntilVisible(switchTile, 200);
+    await tester.ensureVisible(switchTile);
+    await tester.pumpAndSettle();
+    await tester.tap(switchTile);
+    await tester.pumpAndSettle();
+
+    expect(container.read(settingsProvider).soundEffectsEnabled, isFalse);
+    expect(prefs.getBool('settings_sound_effects_enabled'), isFalse);
+  });
+
+  testWidgets('InCallScreen plays joinRequest sound only for new waiting users on host', (
+    WidgetTester tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    final backend = _FakeSoundBackend();
+    final soundService = SoundService(isEnabled: () => true, backend: backend);
+    final waitingController =
+        StreamController<List<MeetingParticipant>>.broadcast();
+    addTearDown(waitingController.close);
+
+    final container = ProviderContainer(
+      overrides: [
+        sharedPreferencesProvider.overrideWithValue(prefs),
+        soundServiceProvider.overrideWithValue(soundService),
+        waitingRequestsProvider('m-1').overrideWith((_) => waitingController.stream),
+        meetingStatusProvider('m-1').overrideWith(
+          (_) => Stream.value(
+            const Meeting(
+              id: 'm-1',
+              code: 'abc-defg-hij',
+              title: 'Design Review',
+              hostId: 'u-host',
+              status: 'live',
+            ),
+          ),
+        ),
+      ],
+    );
+
+    container.read(meetingSessionProvider.notifier).state =
+        const MeetingSessionState(
+          meetingId: 'm-1',
+          code: 'abc-defg-hij',
+          title: 'Design Review',
+          hostId: 'u-host',
+          isHost: true,
+          participants: [
+            MeetingParticipant(
+              meetingId: 'm-1',
+              userId: 'u-host',
+              status: 'admitted',
+              displayName: 'Host',
+              isHost: true,
+              isSelf: true,
+            ),
+          ],
+        );
+
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: const MaterialApp(home: InCallScreen(code: 'abc-defg-hij')),
+      ),
+    );
+    await tester.pump();
+
+    waitingController.add(const [
+      MeetingParticipant(
+        meetingId: 'm-1',
+        userId: 'w-existing',
+        status: 'waiting',
+        displayName: 'Existing Guest',
+      ),
+    ]);
+    await tester.pump();
+    expect(backend.played, isEmpty);
+
+    waitingController.add(const [
+      MeetingParticipant(
+        meetingId: 'm-1',
+        userId: 'w-existing',
+        status: 'waiting',
+        displayName: 'Existing Guest',
+      ),
+      MeetingParticipant(
+        meetingId: 'm-1',
+        userId: 'w-new',
+        status: 'waiting',
+        displayName: 'New Guest',
+      ),
+    ]);
+    await tester.pump();
+    expect(backend.played, [CallSoundEffect.joinRequest]);
+
+    waitingController.add(const [
+      MeetingParticipant(
+        meetingId: 'm-1',
+        userId: 'w-existing',
+        status: 'waiting',
+        displayName: 'Existing Guest',
+      ),
+    ]);
+    await tester.pump();
+    expect(backend.played, [CallSoundEffect.joinRequest]);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(milliseconds: 100));
+    container.dispose();
+  });
+}
+
+class _FakeSoundBackend implements SoundEffectBackend {
+  final Map<CallSoundEffect, ({String assetPath, double volume})> prepared =
+      {};
+  final List<CallSoundEffect> played = [];
+  int disposedCount = 0;
+  bool throwOnPlay = false;
+
+  @override
+  Future<void> prepare(
+    CallSoundEffect effect, {
+    required String assetPath,
+    required double volume,
+    required AudioContext context,
+  }) async {
+    prepared[effect] = (assetPath: assetPath, volume: volume);
+  }
+
+  @override
+  Future<void> updateContext(AudioContext context) async {}
+
+  @override
+  Future<void> play(CallSoundEffect effect) async {
+    if (throwOnPlay) {
+      throw StateError('Audio failure');
+    }
+    played.add(effect);
+  }
+
+  @override
+  Future<void> dispose() async {
+    disposedCount++;
+  }
 }
 
 class _FixedAuthController extends AuthController {

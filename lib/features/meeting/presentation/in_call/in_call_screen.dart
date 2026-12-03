@@ -9,6 +9,7 @@ import 'package:livekit_client/livekit_client.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
 import '../../../../core/router/route_names.dart';
+import '../../../../core/services/sound_service.dart';
 import '../../../../core/theme/app_theme.dart';
 import '../../../../core/utils/extensions.dart';
 import '../../../../core/utils/formatters.dart';
@@ -20,6 +21,7 @@ import '../../../../core/widgets/app_status_pill.dart';
 import '../../../../core/widgets/app_user_avatar.dart';
 import '../../../../core/widgets/draggable_self_view.dart';
 import '../../../../core/widgets/media_toggle_button.dart';
+import '../../../auth/providers/auth_provider.dart';
 import '../../data/models/meeting.dart';
 import '../../data/models/meeting_participant.dart';
 import '../../providers/in_call_ui_provider.dart';
@@ -56,12 +58,15 @@ class _InCallScreenState extends ConsumerState<InCallScreen>
   Timer? _heartbeatTimer;
   Timer? _debugStatsTimer;
   MeetingSessionNotifier? _sessionNotifier;
+  SoundService? _soundService;
   String _activeMeetingId = '';
   String _connectedRoomMeetingId = '';
   bool _didExitCall = false;
   DateTime? _lastRemoteMuteSnackAt;
   bool _hasMutedByHostBaseline = false;
   DateTime? _lastSeenMutedByHostAt;
+  bool _hasWaitingBaseline = false;
+  Set<String> _knownWaitingUserIds = const <String>{};
   bool _showDebugStats = false;
   CallDebugStatsSnapshot? _debugStats;
 
@@ -70,6 +75,13 @@ class _InCallScreenState extends ConsumerState<InCallScreen>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _sessionNotifier = ref.read(meetingSessionProvider.notifier);
+    _soundService = ref.read(soundServiceProvider);
+    final initialAudio = ref.read(meetingSessionProvider).audioOutput;
+    unawaited(
+      _soundService!.preload(
+        isSpeakerOn: initialAudio == AudioOutputDevice.speaker,
+      ),
+    );
     unawaited(_setWakelock(true));
     _heartbeatTimer = Timer.periodic(const Duration(seconds: 30), (_) {
       if (mounted && !_didExitCall) {
@@ -91,6 +103,7 @@ class _InCallScreenState extends ConsumerState<InCallScreen>
     _heartbeatTimer = null;
     _debugStatsTimer?.cancel();
     _debugStatsTimer = null;
+    unawaited(_soundService?.disposePlayers());
     unawaited(_setWakelock(false));
     if (!_didExitCall && _activeMeetingId.isNotEmpty) {
       _sessionNotifier?.leaveSilentlyIfActive(_activeMeetingId);
@@ -225,6 +238,7 @@ class _InCallScreenState extends ConsumerState<InCallScreen>
     _didExitCall = true;
     _heartbeatTimer?.cancel();
     _debugStatsTimer?.cancel();
+    unawaited(_soundService?.disposePlayers());
     await _setWakelock(false);
     await SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
     await ref.read(meetingSessionProvider.notifier).leaveCall();
@@ -238,6 +252,7 @@ class _InCallScreenState extends ConsumerState<InCallScreen>
     _didExitCall = true;
     _heartbeatTimer?.cancel();
     _debugStatsTimer?.cancel();
+    unawaited(_soundService?.disposePlayers());
     await _setWakelock(false);
     await SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
     final warning = await ref.read(meetingSessionProvider.notifier).endCall();
@@ -259,6 +274,7 @@ class _InCallScreenState extends ConsumerState<InCallScreen>
     _didExitCall = true;
     _heartbeatTimer?.cancel();
     _debugStatsTimer?.cancel();
+    unawaited(_soundService?.disposePlayers());
     unawaited(_setWakelock(false));
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
     ref.read(meetingSessionProvider.notifier).clearAfterRemoteEnd();
@@ -284,6 +300,26 @@ class _InCallScreenState extends ConsumerState<InCallScreen>
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
       ..showSnackBar(const SnackBar(content: Text('The host muted you')));
+  }
+
+  void _toggleMic() {
+    unawaited(HapticFeedback.selectionClick());
+    unawaited(ref.read(meetingSessionProvider.notifier).toggleMic());
+  }
+
+  void _toggleCamera() {
+    unawaited(HapticFeedback.selectionClick());
+    unawaited(ref.read(meetingSessionProvider.notifier).toggleCamera());
+  }
+
+  void _toggleHandRaised() {
+    unawaited(HapticFeedback.selectionClick());
+    ref.read(meetingSessionProvider.notifier).toggleHandRaised();
+  }
+
+  void _togglePin(String userId) {
+    unawaited(HapticFeedback.selectionClick());
+    ref.read(pinnedParticipantControllerProvider.notifier).toggle(userId);
   }
 
   void _toggleDebugStats() {
@@ -702,6 +738,8 @@ class _InCallScreenState extends ConsumerState<InCallScreen>
         if (nextId.isNotEmpty && _connectedRoomMeetingId != nextId) {
           _hasMutedByHostBaseline = false;
           _lastSeenMutedByHostAt = null;
+          _hasWaitingBaseline = false;
+          _knownWaitingUserIds = const <String>{};
           unawaited(_connectRoomForSession());
         }
       },
@@ -740,25 +778,55 @@ class _InCallScreenState extends ConsumerState<InCallScreen>
       },
     );
 
-    ref.listen<int>(
-      meetingSessionProvider.select((s) => s.waitingRequests.length),
-      (previous, next) {
-        if (session.isHost && next > (previous ?? 0)) {
-          uiNotifier.show();
-        }
-      },
-    );
+    final authUserId = ref.watch(authControllerProvider).asData?.value?.id;
+    final liveMeeting = session.meetingId.isNotEmpty
+        ? ref.watch(meetingStatusProvider(session.meetingId)).asData?.value
+        : null;
+    final effectiveHostId =
+        liveMeeting != null && liveMeeting.hostId.isNotEmpty
+        ? liveMeeting.hostId
+        : session.hostId;
+    final isHost = (authUserId != null && authUserId.isNotEmpty)
+        ? effectiveHostId == authUserId
+        : session.isHost;
 
     if (session.meetingId.isNotEmpty) {
       ref.listen<AsyncValue<Meeting?>>(
         meetingStatusProvider(session.meetingId),
         (_, next) {
-          final liveMeeting = next.asData?.value;
-          if (liveMeeting != null && liveMeeting.isEnded && !_didExitCall) {
+          final live = next.asData?.value;
+          if (live != null && live.isEnded && !_didExitCall) {
             _exitWithBanner('The host ended the meeting');
           }
         },
       );
+
+      if (isHost) {
+        ref.listen<AsyncValue<List<MeetingParticipant>>>(
+          waitingRequestsProvider(session.meetingId),
+          (_, next) {
+            final waitingList = next.asData?.value;
+            if (waitingList == null || _didExitCall) {
+              return;
+            }
+            final currentIds = waitingList.map((p) => p.userId).toSet();
+            if (!_hasWaitingBaseline) {
+              _hasWaitingBaseline = true;
+              _knownWaitingUserIds = currentIds;
+              return;
+            }
+            final hasNewRequest = currentIds.any(
+              (id) => !_knownWaitingUserIds.contains(id),
+            );
+            _knownWaitingUserIds = currentIds;
+            if (hasNewRequest) {
+              uiNotifier.show();
+              unawaited(HapticFeedback.mediumImpact());
+              unawaited(ref.read(soundServiceProvider).playJoinRequest());
+            }
+          },
+        );
+      }
 
       ref.listen<AsyncValue<MeetingParticipant?>>(
         myParticipantRowProvider(session.meetingId),
@@ -836,8 +904,14 @@ class _InCallScreenState extends ConsumerState<InCallScreen>
 
     final showFloatingSelf =
         selfParticipant != null && remoteParticipants.isNotEmpty;
-    final waitingRequests = session.isHost
-        ? session.waitingRequests
+    final waitingRequests = isHost
+        ? (session.meetingId.isNotEmpty
+              ? ref
+                        .watch(waitingRequestsProvider(session.meetingId))
+                        .asData
+                        ?.value ??
+                    session.waitingRequests
+              : session.waitingRequests)
         : const <MeetingParticipant>[];
     final waitingCount = waitingRequests.length;
 
@@ -929,12 +1003,7 @@ class _InCallScreenState extends ConsumerState<InCallScreen>
                                   showTileMenu: controlsVisible,
                                   isLandscape: isLandscape,
                                   isFrontCamera: session.isFrontCamera,
-                                  onTogglePin: (userId) => ref
-                                      .read(
-                                        pinnedParticipantControllerProvider
-                                            .notifier,
-                                      )
-                                      .toggle(userId),
+                                  onTogglePin: _togglePin,
                                   onTileMenuOpened: () =>
                                       uiNotifier.keepVisible(true),
                                   onTileMenuClosed: () =>
@@ -1058,18 +1127,12 @@ class _InCallScreenState extends ConsumerState<InCallScreen>
                       isPresenting: session.isPresenting,
                       isHandRaised: session.isHandRaised,
                       waitingBadgeCount: waitingCount,
-                      onToggleMic: () => ref
-                          .read(meetingSessionProvider.notifier)
-                          .toggleMic(),
-                      onToggleCamera: () => ref
-                          .read(meetingSessionProvider.notifier)
-                          .toggleCamera(),
+                      onToggleMic: _toggleMic,
+                      onToggleCamera: _toggleCamera,
                       onTogglePresenting: () => ref
                           .read(meetingSessionProvider.notifier)
                           .togglePresenting(),
-                      onToggleHandRaised: () => ref
-                          .read(meetingSessionProvider.notifier)
-                          .toggleHandRaised(),
+                      onToggleHandRaised: _toggleHandRaised,
                       onMore: () => _showMoreOptionsSheet(session),
                       onEndCall: () => _handleEndCallPressed(session),
                     ),
@@ -1103,18 +1166,12 @@ class _InCallScreenState extends ConsumerState<InCallScreen>
                       isPresenting: session.isPresenting,
                       isHandRaised: session.isHandRaised,
                       waitingBadgeCount: waitingCount,
-                      onToggleMic: () => ref
-                          .read(meetingSessionProvider.notifier)
-                          .toggleMic(),
-                      onToggleCamera: () => ref
-                          .read(meetingSessionProvider.notifier)
-                          .toggleCamera(),
+                      onToggleMic: _toggleMic,
+                      onToggleCamera: _toggleCamera,
                       onTogglePresenting: () => ref
                           .read(meetingSessionProvider.notifier)
                           .togglePresenting(),
-                      onToggleHandRaised: () => ref
-                          .read(meetingSessionProvider.notifier)
-                          .toggleHandRaised(),
+                      onToggleHandRaised: _toggleHandRaised,
                       onMore: () => _showMoreOptionsSheet(session),
                       onEndCall: () => _handleEndCallPressed(session),
                     ),

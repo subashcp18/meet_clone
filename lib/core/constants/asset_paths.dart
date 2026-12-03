@@ -4,4 +4,7 @@ abstract final class AssetPaths {
   static const String fontMedium = '$fontsDir/PlusJakartaSans-Medium.ttf';
   static const String fontSemiBold = '$fontsDir/PlusJakartaSans-SemiBold.ttf';
   static const String fontBold = '$fontsDir/PlusJakartaSans-Bold.ttf';
+
+  static const String soundParticipantChange = 'sounds/user_joined.mp3';
+  static const String soundJoinRequest = 'sounds/user_request.mp3';
 }
