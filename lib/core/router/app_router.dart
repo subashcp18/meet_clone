@@ -3,9 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../features/auth/data/models/profile.dart';
-import '../../features/auth/presentation/screens/forgot_password_screen.dart';
 import '../../features/auth/presentation/screens/login_screen.dart';
-import '../../features/auth/presentation/screens/register_screen.dart';
 import '../../features/auth/presentation/screens/splash_screen.dart';
 import '../../features/auth/providers/auth_provider.dart';
 import '../../features/home/presentation/screens/home_screen.dart';
@@ -38,12 +36,6 @@ final appRouterProvider = Provider<GoRouter>((ref) {
   final refreshNotifier = _RouterRefreshNotifier(ref);
   ref.onDispose(refreshNotifier.dispose);
 
-  const publicAuthPaths = {
-    RouteNames.loginPath,
-    RouteNames.registerPath,
-    RouteNames.forgotPasswordPath,
-  };
-
   return GoRouter(
     initialLocation: RouteNames.splashPath,
     refreshListenable: refreshNotifier,
@@ -61,7 +53,7 @@ final appRouterProvider = Provider<GoRouter>((ref) {
             : RouteNames.loginPath;
       }
 
-      if (publicAuthPaths.contains(location)) {
+      if (location == RouteNames.loginPath) {
         if (authAsync.hasValue && authAsync.value != null) {
           return RouteNames.homePath;
         }
@@ -89,17 +81,21 @@ final appRouterProvider = Provider<GoRouter>((ref) {
       GoRoute(
         path: RouteNames.loginPath,
         name: RouteNames.login,
-        builder: (context, state) => const LoginScreen(),
-      ),
-      GoRoute(
-        path: RouteNames.registerPath,
-        name: RouteNames.register,
-        builder: (context, state) => const RegisterScreen(),
-      ),
-      GoRoute(
-        path: RouteNames.forgotPasswordPath,
-        name: RouteNames.forgotPassword,
-        builder: (context, state) => const ForgotPasswordScreen(),
+        pageBuilder: (context, state) => CustomTransitionPage<void>(
+          key: state.pageKey,
+          transitionDuration: const Duration(milliseconds: 350),
+          reverseTransitionDuration: const Duration(milliseconds: 250),
+          child: const LoginScreen(),
+          transitionsBuilder: (context, animation, secondaryAnimation, child) {
+            return FadeTransition(
+              opacity: CurvedAnimation(
+                parent: animation,
+                curve: Curves.easeOut,
+              ),
+              child: child,
+            );
+          },
+        ),
       ),
       GoRoute(
         path: RouteNames.homePath,

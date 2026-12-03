@@ -10,10 +10,13 @@ import 'core/theme/theme_provider.dart';
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
-  if (!AppEnv.useMockApi && !AppEnv.hasSupabaseConfig) {
-    throw StateError(
-      'SUPABASE_URL and SUPABASE_ANON_KEY must be set via --dart-define when USE_MOCK_API=false.',
-    );
+  if (!AppEnv.useMockApi) {
+    if (!AppEnv.hasSupabaseConfig) {
+      throw StateError(
+        'SUPABASE_URL and SUPABASE_ANON_KEY must be set via --dart-define when USE_MOCK_API=false.',
+      );
+    }
+    AppEnv.validateGoogleWebClientId();
   }
 
   if (AppEnv.hasSupabaseConfig) {

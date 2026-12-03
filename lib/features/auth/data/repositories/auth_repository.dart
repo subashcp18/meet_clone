@@ -9,6 +9,7 @@ import '../../../../core/network/api_exception.dart';
 import '../../../../core/network/api_result.dart';
 import '../../../../core/network/base_repository.dart';
 import '../../../../core/network/supabase_provider.dart';
+import '../../../../core/services/google_auth_service.dart';
 import '../../../../core/theme/theme_provider.dart';
 import '../models/profile.dart';
 
@@ -19,20 +20,7 @@ abstract interface class AuthRepository {
 
   Stream<Profile?> get authStateChanges;
 
-  Future<Result<Profile>> signIn({
-    required String email,
-    required String password,
-  });
-
-  Future<Result<Profile?>> signUp({
-    required String email,
-    required String password,
-    required String displayName,
-  });
-
-  Future<Result<void>> resetPassword({
-    required String email,
-  });
+  Future<Result<Profile?>> signInWithGoogle();
 
   Future<Result<void>> signOut();
 
@@ -44,7 +32,7 @@ class MockAuthRepository implements AuthRepository {
     final storedEmail = _prefs.getString(_mockUserEmailKey);
     if (storedEmail != null && storedEmail.isNotEmpty) {
       _current = _buildMockProfile(
-        storedEmail,
+        email: storedEmail,
         displayName: _prefs.getString(_mockUserNameKey),
       );
     }
@@ -52,11 +40,12 @@ class MockAuthRepository implements AuthRepository {
 
   static const String _mockUserEmailKey = 'mock_user_email';
   static const String _mockUserNameKey = 'mock_user_name';
+  static const String _defaultMockEmail = 'alex.morgan@gmail.com';
+  static const String _defaultMockName = 'Alex Morgan';
 
   final SharedPreferences _prefs;
   final StreamController<Profile?> _controller =
       StreamController<Profile?>.broadcast();
-  final Map<String, ({String password, String displayName})> _accounts = {};
   Profile? _current;
 
   @override
@@ -66,60 +55,18 @@ class MockAuthRepository implements AuthRepository {
   Stream<Profile?> get authStateChanges => _controller.stream;
 
   @override
-  Future<Result<Profile>> signIn({
-    required String email,
-    required String password,
-  }) async {
+  Future<Result<Profile?>> signInWithGoogle() async {
     await Future<void>.delayed(const Duration(milliseconds: 200));
-    final normalized = email.trim().toLowerCase();
-    final registered = _accounts[normalized];
-    if (registered != null && registered.password != password) {
-      return const Failure(
-        UnauthorizedException(message: 'Invalid email or password.'),
-      );
-    }
-    final profile = _buildMockProfile(
-      normalized,
-      displayName: registered?.displayName,
+    const profile = Profile(
+      id: 'u-mock',
+      displayName: _defaultMockName,
+      email: _defaultMockEmail,
     );
-    await _prefs.setString(_mockUserEmailKey, normalized);
-    await _prefs.setString(_mockUserNameKey, profile.displayName);
+    await _prefs.setString(_mockUserEmailKey, _defaultMockEmail);
+    await _prefs.setString(_mockUserNameKey, _defaultMockName);
     _current = profile;
     _controller.add(profile);
-    return Success(profile);
-  }
-
-  @override
-  Future<Result<Profile?>> signUp({
-    required String email,
-    required String password,
-    required String displayName,
-  }) async {
-    await Future<void>.delayed(const Duration(milliseconds: 200));
-    final normalized = email.trim().toLowerCase();
-    if (_accounts.containsKey(normalized)) {
-      return const Failure(
-        ValidationException(
-          message: 'An account with this email already exists.',
-        ),
-      );
-    }
-    final trimmedName = displayName.trim();
-    _accounts[normalized] = (password: password, displayName: trimmedName);
-    final profile = _buildMockProfile(normalized, displayName: trimmedName);
-    await _prefs.setString(_mockUserEmailKey, normalized);
-    await _prefs.setString(_mockUserNameKey, profile.displayName);
-    _current = profile;
-    _controller.add(profile);
-    return Success(profile);
-  }
-
-  @override
-  Future<Result<void>> resetPassword({
-    required String email,
-  }) async {
-    await Future<void>.delayed(const Duration(milliseconds: 200));
-    return const Success(null);
+    return const Success(profile);
   }
 
   @override
@@ -141,11 +88,10 @@ class MockAuthRepository implements AuthRepository {
     _controller.close();
   }
 
-  Profile _buildMockProfile(String email, {String? displayName}) {
-    final fallbackName = email.split('@').first;
+  Profile _buildMockProfile({required String email, String? displayName}) {
     final resolvedName = (displayName != null && displayName.isNotEmpty)
         ? displayName
-        : fallbackName;
+        : _defaultMockName;
     return Profile(
       id: 'u-mock',
       displayName: resolvedName,
@@ -155,9 +101,11 @@ class MockAuthRepository implements AuthRepository {
 }
 
 class SupabaseAuthRepository extends BaseRepository implements AuthRepository {
-  SupabaseAuthRepository(this._client);
+  SupabaseAuthRepository(this._client, this._googleAuthService);
 
   final SupabaseClient _client;
+  final GoogleAuthService _googleAuthService;
+  final Map<String, Future<Profile>> _inFlightLoads = {};
 
   @override
   Profile? get currentUser {
@@ -180,65 +128,26 @@ class SupabaseAuthRepository extends BaseRepository implements AuthRepository {
   }
 
   @override
-  Future<Result<Profile>> signIn({
-    required String email,
-    required String password,
-  }) {
+  Future<Result<Profile?>> signInWithGoogle() {
     return guard(() async {
-      final normalized = email.trim();
-      final response = await _client.auth.signInWithPassword(
-        email: normalized,
-        password: password,
-      );
-      final user = response.user;
+      final response = await _googleAuthService.signInWithSupabase(_client);
+      if (response == null) {
+        return null;
+      }
+      final user = response.user ?? _client.auth.currentUser;
       if (user == null) {
-        throw const UnauthorizedException(
-          message: 'Invalid email or password.',
-        );
+        throw const UnauthorizedException();
       }
       return _loadProfile(user);
     });
   }
 
   @override
-  Future<Result<Profile?>> signUp({
-    required String email,
-    required String password,
-    required String displayName,
-  }) {
-    return guard(() async {
-      final normalized = email.trim();
-      final trimmedName = displayName.trim();
-      final response = await _client.auth.signUp(
-        email: normalized,
-        password: password,
-        data: {
-          if (trimmedName.isNotEmpty) 'display_name': trimmedName,
-        },
-      );
-      final user = response.user;
-      if (user == null) {
-        throw const ServerException(
-          message: 'Unable to create your account. Please try again.',
-        );
-      }
-      if (response.session == null) {
-        return null;
-      }
-      return _loadProfile(user, fallbackDisplayName: trimmedName);
-    });
-  }
-
-  @override
-  Future<Result<void>> resetPassword({
-    required String email,
-  }) {
-    return guard(() => _client.auth.resetPasswordForEmail(email.trim()));
-  }
-
-  @override
   Future<Result<void>> signOut() {
-    return guard(() => _client.auth.signOut());
+    return guard(() async {
+      await _client.auth.signOut();
+      await _googleAuthService.signOut();
+    });
   }
 
   @override
@@ -252,10 +161,19 @@ class SupabaseAuthRepository extends BaseRepository implements AuthRepository {
     });
   }
 
-  Future<Profile> _loadProfile(
-    User user, {
-    String? fallbackDisplayName,
-  }) async {
+  Future<Profile> _loadProfile(User user) {
+    final existing = _inFlightLoads[user.id];
+    if (existing != null) {
+      return existing;
+    }
+    final future = _fetchAndSyncProfile(user).whenComplete(() {
+      _inFlightLoads.remove(user.id);
+    });
+    _inFlightLoads[user.id] = future;
+    return future;
+  }
+
+  Future<Profile> _fetchAndSyncProfile(User user) async {
     for (var attempt = 0; attempt < 2; attempt++) {
       try {
         final row = await _client
@@ -264,40 +182,98 @@ class SupabaseAuthRepository extends BaseRepository implements AuthRepository {
             .eq('id', user.id)
             .maybeSingle();
         if (row != null) {
-          return Profile.fromJson(row).copyWith(email: user.email);
+          var profile = Profile.fromJson(row).copyWith(email: user.email);
+          profile = await _syncMetadataIfMissing(user, profile);
+          return profile;
         }
       } on PostgrestException catch (error) {
-        if (kDebugMode) {
-          debugPrint(
-            'PostgrestException code=${error.code} message=${error.message} '
-            'details=${error.details} hint=${error.hint}',
-          );
-        }
+        BaseRepository.logPostgrestException(error);
       } catch (_) {}
       if (attempt == 0) {
         await Future<void>.delayed(const Duration(milliseconds: 300));
       }
     }
-    return _fallbackProfile(user, fallbackDisplayName: fallbackDisplayName);
+    return _fallbackProfile(user);
   }
 
-  Profile _fallbackProfile(User user, {String? fallbackDisplayName}) {
-    final metadataName = user.userMetadata?['display_name'] as String?;
-    final emailPrefix = user.email?.split('@').first;
-    final resolvedName = (fallbackDisplayName != null &&
-            fallbackDisplayName.isNotEmpty)
-        ? fallbackDisplayName
-        : (metadataName != null && metadataName.trim().isNotEmpty)
-        ? metadataName.trim()
-        : (emailPrefix != null && emailPrefix.isNotEmpty)
-        ? emailPrefix
-        : 'User';
+  Future<Profile> _syncMetadataIfMissing(User user, Profile profile) async {
+    final needsName = profile.displayName.trim().isEmpty;
+    final needsAvatar =
+        profile.avatarUrl == null || profile.avatarUrl!.trim().isEmpty;
+    if (!needsName && !needsAvatar) {
+      return profile;
+    }
+
+    final metadataName = _metadataDisplayName(user);
+    final metadataAvatar = _metadataAvatarUrl(user);
+    final updates = <String, dynamic>{};
+    if (needsName && metadataName != null) {
+      updates['display_name'] = metadataName;
+    }
+    if (needsAvatar && metadataAvatar != null) {
+      updates['avatar_url'] = metadataAvatar;
+    }
+    if (updates.isEmpty) {
+      return profile;
+    }
+
+    try {
+      final updated = await _client
+          .from('profiles')
+          .update(updates)
+          .eq('id', user.id)
+          .select()
+          .maybeSingle();
+      if (updated != null) {
+        return Profile.fromJson(updated).copyWith(email: user.email);
+      }
+    } on PostgrestException catch (error) {
+      BaseRepository.logPostgrestException(error);
+    } catch (error) {
+      if (kDebugMode) {
+        debugPrint('Profile metadata sync failed: $error');
+      }
+    }
+
+    return profile.copyWith(
+      displayName: (updates['display_name'] as String?) ?? profile.displayName,
+      avatarUrl: (updates['avatar_url'] as String?) ?? profile.avatarUrl,
+    );
+  }
+
+  Profile _fallbackProfile(User user) {
     return Profile(
       id: user.id,
-      displayName: resolvedName,
-      avatarUrl: user.userMetadata?['avatar_url'] as String?,
+      displayName: _metadataDisplayName(user) ?? 'User',
+      avatarUrl: _metadataAvatarUrl(user),
       email: user.email,
     );
+  }
+
+  String? _metadataDisplayName(User user) {
+    final metadata = user.userMetadata;
+    for (final key in const ['full_name', 'name', 'display_name']) {
+      final raw = metadata?[key];
+      if (raw is String && raw.trim().isNotEmpty) {
+        return raw.trim();
+      }
+    }
+    final emailPrefix = user.email?.split('@').first.trim();
+    if (emailPrefix != null && emailPrefix.isNotEmpty) {
+      return emailPrefix;
+    }
+    return null;
+  }
+
+  String? _metadataAvatarUrl(User user) {
+    final metadata = user.userMetadata;
+    for (final key in const ['avatar_url', 'picture']) {
+      final raw = metadata?[key];
+      if (raw is String && raw.trim().isNotEmpty) {
+        return raw.trim();
+      }
+    }
+    return null;
   }
 }
 
@@ -309,5 +285,8 @@ AuthRepository authRepository(Ref ref) {
     ref.onDispose(repo.dispose);
     return repo;
   }
-  return SupabaseAuthRepository(ref.watch(supabaseClientProvider));
+  return SupabaseAuthRepository(
+    ref.watch(supabaseClientProvider),
+    ref.watch(googleAuthServiceProvider),
+  );
 }

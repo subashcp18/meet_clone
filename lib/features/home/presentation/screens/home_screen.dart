@@ -153,6 +153,9 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
     final colors = context.colors;
     final textStyles = context.textStyles;
     final userEmail = user?.email ?? user?.displayName ?? 'User';
+    final displayName = (user?.displayName.trim().isNotEmpty ?? false)
+        ? user!.displayName.trim()
+        : userEmail;
 
     ref.listen<AsyncValue<List<OpenMeeting>>>(upcomingMeetingsProvider, (
       previous,
@@ -225,7 +228,10 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
               ],
               child: Padding(
                 padding: const EdgeInsets.all(4),
-                child: AppUserAvatar(nameOrEmail: userEmail),
+                child: AppUserAvatar(
+                  nameOrEmail: displayName,
+                  avatarUrl: user?.avatarUrl,
+                ),
               ),
             ),
           ),

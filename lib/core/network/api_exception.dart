@@ -1,4 +1,6 @@
 import 'package:dio/dio.dart';
+import 'package:flutter/services.dart';
+import 'package:google_sign_in/google_sign_in.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 sealed class ApiException implements Exception {
@@ -10,9 +12,18 @@ sealed class ApiException implements Exception {
   final String message;
   final int? statusCode;
 
+  static const String googleConfigErrorMessage =
+      'Google sign-in is not configured correctly.';
+
   static String friendlyMessage(Object error) {
     if (error is ApiException) {
       return error.message;
+    }
+    if (error is GoogleSignInException) {
+      return ApiException.fromGoogleSignInException(error).message;
+    }
+    if (error is PlatformException) {
+      return ApiException.fromPlatformException(error).message;
     }
     if (error is AuthException) {
       return ApiException.fromAuthException(error).message;
@@ -30,39 +41,99 @@ sealed class ApiException implements Exception {
     return UnknownException.defaultMessage;
   }
 
+  static bool isGoogleConfigurationError(Object error) {
+    if (error is GoogleSignInException) {
+      if (error.code == GoogleSignInExceptionCode.clientConfigurationError ||
+          error.code == GoogleSignInExceptionCode.providerConfigurationError) {
+        return true;
+      }
+      return _matchesGoogleConfigText(
+        '${error.description ?? ''} ${error.details ?? ''}',
+      );
+    }
+    if (error is PlatformException) {
+      return _matchesGoogleConfigText(
+        '${error.code} ${error.message ?? ''} ${error.details ?? ''}',
+      );
+    }
+    return _matchesGoogleConfigText(error.toString());
+  }
+
+  static bool _matchesGoogleConfigText(String raw) {
+    final normalized = raw.toLowerCase();
+    return normalized.contains('developer_error') ||
+        normalized.contains('developer error') ||
+        normalized.contains('code: 10') ||
+        normalized.contains('code=10') ||
+        normalized.contains('status=10') ||
+        normalized.contains('status code: 10') ||
+        normalized.contains('[10]') ||
+        normalized.contains('10:') ||
+        normalized.contains('28444') ||
+        normalized.contains('sha-1') ||
+        normalized.contains('sha1') ||
+        normalized.contains('serverclientid') ||
+        normalized.contains('reauth failed') ||
+        normalized.contains('cannot find a matching credential') ||
+        normalized.contains('misconfigured');
+  }
+
+  static bool _matchesNetworkText(String raw) {
+    final normalized = raw.toLowerCase();
+    return normalized.contains('network') ||
+        normalized.contains('offline') ||
+        normalized.contains('internet') ||
+        normalized.contains('timeout') ||
+        normalized.contains('timed out') ||
+        normalized.contains('socketexception') ||
+        normalized.contains('failed host lookup') ||
+        normalized.contains('unable to resolve host') ||
+        normalized.contains('connection') ||
+        normalized.contains('unreachable') ||
+        normalized.contains('status=7') ||
+        normalized.contains('network_error');
+  }
+
+  factory ApiException.fromGoogleSignInException(GoogleSignInException error) {
+    final raw = '${error.description ?? ''} ${error.details ?? ''}';
+    if (_matchesNetworkText(raw)) {
+      return const NetworkException();
+    }
+    if (isGoogleConfigurationError(error)) {
+      return const ServerException(message: googleConfigErrorMessage);
+    }
+    if (error.code == GoogleSignInExceptionCode.uiUnavailable) {
+      return const ServerException(
+        message: 'Google sign-in is temporarily unavailable.',
+      );
+    }
+    if (error.code == GoogleSignInExceptionCode.interrupted) {
+      return const UnknownException(
+        message: 'Google sign-in was interrupted. Please try again.',
+      );
+    }
+    return const ServerException(
+      message: 'Unable to sign in with Google. Please try again.',
+    );
+  }
+
+  factory ApiException.fromPlatformException(PlatformException error) {
+    final raw = '${error.code} ${error.message ?? ''} ${error.details ?? ''}';
+    if (_matchesNetworkText(raw)) {
+      return const NetworkException();
+    }
+    if (isGoogleConfigurationError(error)) {
+      return const ServerException(message: googleConfigErrorMessage);
+    }
+    return const ServerException();
+  }
+
   factory ApiException.fromAuthException(AuthException error) {
     if (error is AuthRetryableFetchException) {
       return const NetworkException();
     }
     final normalized = error.message.toLowerCase();
     final code = error.code?.toLowerCase() ?? '';
-    if (code == 'invalid_credentials' ||
-        normalized.contains('invalid login credentials') ||
-        normalized.contains('invalid credentials')) {
-      return const UnauthorizedException(
-        message: 'Invalid email or password.',
-      );
-    }
-    if (code == 'user_already_exists' ||
-        normalized.contains('already registered') ||
-        normalized.contains('already exists')) {
-      return const ValidationException(
-        message: 'An account with this email already exists.',
-      );
-    }
-    if (code == 'weak_password' ||
-        normalized.contains('weak password') ||
-        normalized.contains('password should be at least')) {
-      return const ValidationException(
-        message: 'Password is too weak. Use at least 6 characters.',
-      );
-    }
-    if (code == 'email_not_confirmed' ||
-        normalized.contains('email not confirmed')) {
-      return const UnauthorizedException(
-        message: 'Please confirm your email address before signing in.',
-      );
-    }
     if (error.statusCode == '429' ||
         code.contains('rate_limit') ||
         normalized.contains('rate limit') ||
@@ -73,10 +144,13 @@ sealed class ApiException implements Exception {
         statusCode: 429,
       );
     }
-    if (normalized.contains('socketexception') ||
-        normalized.contains('failed host lookup') ||
-        normalized.contains('network')) {
+    if (_matchesNetworkText(normalized)) {
       return const NetworkException();
+    }
+    if (normalized.contains('id_token') ||
+        normalized.contains('nonce') ||
+        normalized.contains('unacceptable audience')) {
+      return const ServerException(message: googleConfigErrorMessage);
     }
     return ServerException(
       message: error.message.isNotEmpty
@@ -135,9 +209,7 @@ sealed class ApiException implements Exception {
     if (normalized.contains('not signed in')) {
       return const UnauthorizedException();
     }
-    if (normalized.contains('socketexception') ||
-        normalized.contains('failed host lookup') ||
-        normalized.contains('network')) {
+    if (_matchesNetworkText(normalized)) {
       return const NetworkException();
     }
     return const ServerException();

@@ -2,7 +2,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../../core/constants/app_constants.dart';
-import '../../../../core/network/supabase_provider.dart';
 import '../../../../core/theme/theme_provider.dart';
 import '../../../../core/utils/extensions.dart';
 import '../../../../core/widgets/app_user_avatar.dart';
@@ -47,11 +46,14 @@ class SettingsScreen extends ConsumerWidget {
     final themeMode = ref.watch(themeModeProvider);
     final settings = ref.watch(settingsProvider);
     final authAsync = ref.watch(authControllerProvider);
-    final useMockApi = ref.watch(useMockApiProvider);
     final colors = context.colors;
     final textStyles = context.textStyles;
     final user = authAsync.asData?.value;
-    final email = user?.email ?? user?.displayName ?? 'user@example.com';
+    final email = user?.email?.trim() ?? '';
+    final displayName = (user?.displayName.trim().isNotEmpty ?? false)
+        ? user!.displayName.trim()
+        : (email.isNotEmpty ? email : 'User');
+    final accountSubtitle = email.isNotEmpty ? email : 'Signed in with Google';
 
     return Scaffold(
       appBar: AppBar(
@@ -67,24 +69,28 @@ class SettingsScreen extends ConsumerWidget {
                 padding: const EdgeInsets.all(16),
                 child: Row(
                   children: [
-                    AppUserAvatar(nameOrEmail: email, radius: 24),
+                    AppUserAvatar(
+                      nameOrEmail: displayName,
+                      avatarUrl: user?.avatarUrl,
+                      radius: 24,
+                    ),
                     const SizedBox(width: 14),
                     Expanded(
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
-                            email,
+                            displayName,
                             style: textStyles.titleSmall,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                           ),
                           const SizedBox(height: 2),
                           Text(
-                            useMockApi
-                                ? 'Signed in (Mock Phase 1)'
-                                : 'Signed in',
+                            accountSubtitle,
                             style: textStyles.caption,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
                           ),
                         ],
                       ),

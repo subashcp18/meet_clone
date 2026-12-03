@@ -8,35 +8,15 @@ import '../data/repositories/auth_repository.dart';
 
 part 'auth_provider.g.dart';
 
-enum RegisterOutcome {
-  signedIn,
-  confirmationRequired,
-  failed,
-}
-
 @immutable
-class AuthFormState {
-  const AuthFormState({
+class LoginState {
+  const LoginState({
     this.isLoading = false,
     this.errorMessage,
-    this.isSubmitted = false,
   });
 
   final bool isLoading;
   final String? errorMessage;
-  final bool isSubmitted;
-
-  AuthFormState copyWith({
-    bool? isLoading,
-    String? errorMessage,
-    bool? isSubmitted,
-  }) {
-    return AuthFormState(
-      isLoading: isLoading ?? this.isLoading,
-      errorMessage: errorMessage,
-      isSubmitted: isSubmitted ?? this.isSubmitted,
-    );
-  }
 }
 
 @Riverpod(keepAlive: true)
@@ -71,10 +51,6 @@ class AuthController extends _$AuthController {
   // endregion
 
   // region: ACTIONS
-  void setAuthenticatedUser(Profile profile) {
-    state = AsyncData(profile);
-  }
-
   Future<void> signOut() async {
     state = const AsyncLoading();
     await ref.read(authRepositoryProvider).signOut();
@@ -90,103 +66,28 @@ class AuthController extends _$AuthController {
 @riverpod
 class LoginController extends _$LoginController {
   @override
-  AuthFormState build() => const AuthFormState();
+  LoginState build() => const LoginState();
 
   void clearError() {
     if (state.errorMessage != null) {
-      state = state.copyWith(errorMessage: null);
+      state = LoginState(isLoading: state.isLoading);
     }
   }
 
-  Future<bool> submit({
-    required String email,
-    required String password,
-  }) async {
-    state = const AuthFormState(isLoading: true);
-    final result = await ref
-        .read(authRepositoryProvider)
-        .signIn(email: email, password: password);
-    return result.when(
-      success: (profile) {
-        ref.read(authControllerProvider.notifier).setAuthenticatedUser(profile);
-        state = const AuthFormState();
-        return true;
-      },
-      failure: (exception) {
-        state = AuthFormState(errorMessage: exception.message);
-        return false;
-      },
-    );
-  }
-}
-
-@riverpod
-class RegisterController extends _$RegisterController {
-  @override
-  AuthFormState build() => const AuthFormState();
-
-  void clearError() {
-    if (state.errorMessage != null) {
-      state = state.copyWith(errorMessage: null);
+  Future<String?> signInWithGoogle() async {
+    if (state.isLoading) {
+      return null;
     }
-  }
-
-  Future<RegisterOutcome> submit({
-    required String fullName,
-    required String email,
-    required String password,
-  }) async {
-    state = const AuthFormState(isLoading: true);
-    final result = await ref
-        .read(authRepositoryProvider)
-        .signUp(
-          email: email,
-          password: password,
-          displayName: fullName,
-        );
-    return result.when(
-      success: (profile) {
-        state = const AuthFormState();
-        if (profile != null) {
-          ref
-              .read(authControllerProvider.notifier)
-              .setAuthenticatedUser(profile);
-          return RegisterOutcome.signedIn;
-        }
-        return RegisterOutcome.confirmationRequired;
-      },
-      failure: (exception) {
-        state = AuthFormState(errorMessage: exception.message);
-        return RegisterOutcome.failed;
-      },
-    );
-  }
-}
-
-@riverpod
-class ForgotPasswordController extends _$ForgotPasswordController {
-  @override
-  AuthFormState build() => const AuthFormState();
-
-  void clearFeedback() {
-    if (state.errorMessage != null || state.isSubmitted) {
-      state = const AuthFormState();
-    }
-  }
-
-  Future<bool> submit({required String email}) async {
-    state = const AuthFormState(isLoading: true);
-    final result = await ref
-        .read(authRepositoryProvider)
-        .resetPassword(email: email);
+    state = const LoginState(isLoading: true);
+    final result = await ref.read(authRepositoryProvider).signInWithGoogle();
     return result.when(
       success: (_) {
-        state = const AuthFormState(isSubmitted: true);
-        return true;
+        state = const LoginState();
+        return null;
       },
       failure: (exception) {
-        state = AuthFormState(errorMessage: exception.message);
-        return false;
+        state = LoginState(errorMessage: exception.message);
+        return exception.message;
       },
     );
   }

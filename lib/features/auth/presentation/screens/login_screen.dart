@@ -1,201 +1,242 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:go_router/go_router.dart';
+import 'package:flutter_svg/flutter_svg.dart';
 
-import '../../../../core/network/supabase_provider.dart';
-import '../../../../core/router/route_names.dart';
+import '../../../../core/constants/app_constants.dart';
+import '../../../../core/constants/asset_paths.dart';
+import '../../../../core/theme/app_colors.dart';
+import '../../../../core/theme/app_theme.dart';
 import '../../../../core/utils/extensions.dart';
-import '../../../../core/utils/validators.dart';
-import '../../../../core/widgets/app_brand_mark.dart';
-import '../../../../core/widgets/app_error_banner.dart';
-import '../../../../core/widgets/auth_primary_button.dart';
-import '../../../../core/widgets/auth_text_field.dart';
+import '../../../../core/widgets/animated_login_background_grid.dart';
 import '../../providers/auth_provider.dart';
 
-class LoginScreen extends ConsumerStatefulWidget {
+class LoginScreen extends ConsumerWidget {
   const LoginScreen({super.key});
 
-  @override
-  ConsumerState<LoginScreen> createState() => _LoginScreenState();
-}
-
-class _LoginScreenState extends ConsumerState<LoginScreen> {
-  // region: CONTROLLERS
-  final GlobalKey<FormState> _formKey = GlobalKey<FormState>();
-  final TextEditingController _emailController = TextEditingController();
-  final TextEditingController _passwordController = TextEditingController();
-
-  @override
-  void dispose() {
-    _emailController.dispose();
-    _passwordController.dispose();
-    super.dispose();
-  }
-  // endregion
-
-  // region: ACTIONS
-  Future<void> _submit() async {
-    final form = _formKey.currentState;
-    if (form == null || !form.validate()) {
-      return;
-    }
-    final succeeded = await ref
+  Future<void> _continueWithGoogle(BuildContext context, WidgetRef ref) async {
+    ref.read(loginControllerProvider.notifier).clearError();
+    final errorMessage = await ref
         .read(loginControllerProvider.notifier)
-        .submit(
-          email: _emailController.text,
-          password: _passwordController.text,
-        );
-    if (!mounted || succeeded) {
-      return;
-    }
-    final error = ref.read(loginControllerProvider).errorMessage;
-    if (error != null) {
+        .signInWithGoogle();
+    if (errorMessage != null && context.mounted) {
       ScaffoldMessenger.of(context)
         ..hideCurrentSnackBar()
-        ..showSnackBar(SnackBar(content: Text(error)));
+        ..showSnackBar(SnackBar(content: Text(errorMessage)));
     }
   }
-  // endregion
 
-  // region: BUILD
   @override
-  Widget build(BuildContext context) {
-    final formState = ref.watch(loginControllerProvider);
-    final useMockApi = ref.watch(useMockApiProvider);
-    final colors = context.colors;
-    final textStyles = context.textStyles;
+  Widget build(BuildContext context, WidgetRef ref) {
+    final loginState = ref.watch(loginControllerProvider);
 
-    return Scaffold(
-      backgroundColor: colors.surface,
-      body: SafeArea(
-        child: Center(
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 24),
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 420),
-              child: Card(
-                child: Padding(
-                  padding: const EdgeInsets.all(24),
-                  child: AutofillGroup(
-                    child: Form(
-                      key: _formKey,
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          const Center(
-                            child: AppBrandMark(
-                              iconSize: 56,
-                              showLabel: false,
-                            ),
-                          ),
-                          const SizedBox(height: 20),
-                          Text(
-                            'Sign in',
-                            style: textStyles.headlineSmall,
-                            textAlign: TextAlign.center,
-                          ),
-                          const SizedBox(height: 8),
-                          Text(
-                            'Use your account to join and host video meetings',
-                            style: textStyles.bodyMedium.copyWith(
-                              color: colors.onSurfaceVariant,
-                            ),
-                            textAlign: TextAlign.center,
-                          ),
-                          const SizedBox(height: 24),
-                          AuthTextField(
-                            controller: _emailController,
-                            enabled: !formState.isLoading,
-                            label: 'Email',
-                            hintText: 'name@example.com',
-                            prefixIcon: Icons.mail_outline_rounded,
-                            keyboardType: TextInputType.emailAddress,
-                            textInputAction: TextInputAction.next,
-                            autofillHints: const [AutofillHints.email],
-                            validator: Validators.email,
-                            onChanged: (_) => ref
-                                .read(loginControllerProvider.notifier)
-                                .clearError(),
-                          ),
-                          const SizedBox(height: 16),
-                          AuthTextField(
-                            controller: _passwordController,
-                            enabled: !formState.isLoading,
-                            label: 'Password',
-                            prefixIcon: Icons.lock_outline_rounded,
-                            obscureText: true,
-                            enableObscureToggle: true,
-                            textInputAction: TextInputAction.done,
-                            autofillHints: const [AutofillHints.password],
-                            validator: Validators.password,
-                            onChanged: (_) => ref
-                                .read(loginControllerProvider.notifier)
-                                .clearError(),
-                            onFieldSubmitted: (_) => _submit(),
-                          ),
-                          const SizedBox(height: 4),
-                          Align(
-                            alignment: Alignment.centerRight,
-                            child: TextButton(
-                              onPressed: formState.isLoading
-                                  ? null
-                                  : () => context.pushNamed(
-                                        RouteNames.forgotPassword,
-                                      ),
-                              child: const Text('Forgot password?'),
-                            ),
-                          ),
-                          if (formState.errorMessage != null) ...[
-                            const SizedBox(height: 8),
-                            AppErrorBanner(message: formState.errorMessage!),
-                          ],
-                          const SizedBox(height: 16),
-                          AuthPrimaryButton(
-                            label: 'Sign in',
-                            isLoading: formState.isLoading,
-                            onPressed: _submit,
-                          ),
-                          const SizedBox(height: 16),
-                          Wrap(
-                            alignment: WrapAlignment.center,
-                            crossAxisAlignment: WrapCrossAlignment.center,
-                            children: [
-                              Text(
-                                'New here?',
-                                style: textStyles.bodyMedium.copyWith(
-                                  color: colors.onSurfaceVariant,
-                                ),
-                              ),
-                              TextButton(
-                                onPressed: formState.isLoading
-                                    ? null
-                                    : () => context.pushNamed(
-                                          RouteNames.register,
-                                        ),
-                                child: const Text('Create account'),
-                              ),
+    return Theme(
+      data: AppTheme.darkTheme,
+      child: AnnotatedRegion<SystemUiOverlayStyle>(
+        value: SystemUiOverlayStyle.light,
+        child: Builder(
+          builder: (darkContext) {
+            final textStyles = darkContext.textStyles;
+
+            return Scaffold(
+              backgroundColor: AppColors.darkSurface,
+              body: Stack(
+                fit: StackFit.expand,
+                children: [
+                  const Positioned.fill(
+                    child: AnimatedLoginBackgroundGrid(),
+                  ),
+                  Positioned.fill(
+                    child: IgnorePointer(
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          gradient: LinearGradient(
+                            begin: Alignment.topCenter,
+                            end: Alignment.bottomCenter,
+                            stops: const [0.0, 0.35, 0.54, 0.78, 1.0],
+                            colors: [
+                              AppColors.darkSurface.withValues(alpha: 0.56),
+                              AppColors.darkSurface.withValues(alpha: 0.74),
+                              AppColors.darkSurface.withValues(alpha: 0.88),
+                              AppColors.darkSurface.withValues(alpha: 0.94),
+                              AppColors.darkSurface.withValues(alpha: 0.98),
                             ],
                           ),
-                          const SizedBox(height: 4),
-                          Text(
-                            useMockApi
-                                ? 'Mock authentication is active.'
-                                : 'Connected to Supabase.',
-                            style: textStyles.caption,
-                            textAlign: TextAlign.center,
-                          ),
-                        ],
+                        ),
+                      ),
+                    ),
+                  ),
+                  SafeArea(
+                    child: Center(
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 420),
+                        child: CustomScrollView(
+                          slivers: [
+                            SliverFillRemaining(
+                              hasScrollBody: false,
+                              child: Padding(
+                                padding: const EdgeInsets.fromLTRB(
+                                  24,
+                                  24,
+                                  24,
+                                  24,
+                                ),
+                                child: Column(
+                                  mainAxisAlignment: MainAxisAlignment.center,
+                                  children: [
+                                    const Spacer(),
+                                    const _LoginVectorLogo(),
+                                    const SizedBox(height: 16),
+                                    Text(
+                                      AppConstants.appName,
+                                      style: textStyles.headlineMedium.copyWith(
+                                        fontWeight: FontWeight.w700,
+                                        color: AppColors.darkOnSurface,
+                                      ),
+                                      textAlign: TextAlign.center,
+                                    ),
+                                    const SizedBox(height: 8),
+                                    Text(
+                                      'Video meetings, anywhere',
+                                      style: textStyles.bodyLarge.copyWith(
+                                        color: AppColors.darkOnSurfaceVariant,
+                                      ),
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      textAlign: TextAlign.center,
+                                    ),
+                                    const Spacer(),
+                                    const SizedBox(height: 24),
+                                    _ContinueWithGoogleButton(
+                                      isLoading: loginState.isLoading,
+                                      onPressed: () =>
+                                          _continueWithGoogle(darkContext, ref),
+                                    ),
+                                    const SizedBox(height: 12),
+                                    Text(
+                                      'By continuing you agree to use this demo app.',
+                                      style: textStyles.caption.copyWith(
+                                        color: AppColors.darkOnSurfaceVariant,
+                                      ),
+                                      textAlign: TextAlign.center,
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            );
+          },
+        ),
+      ),
+    );
+  }
+}
+
+class _LoginVectorLogo extends StatelessWidget {
+  const _LoginVectorLogo();
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: 68,
+      height: 68,
+      decoration: BoxDecoration(
+        color: AppColors.primaryBlue,
+        borderRadius: BorderRadius.circular(18),
+      ),
+      alignment: Alignment.center,
+      child: const Icon(
+        Icons.videocam_rounded,
+        size: 36,
+        color: AppColors.white,
+      ),
+    );
+  }
+}
+
+class _ContinueWithGoogleButton extends StatelessWidget {
+  const _ContinueWithGoogleButton({
+    required this.isLoading,
+    required this.onPressed,
+  });
+
+  final bool isLoading;
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    final textStyles = context.textStyles;
+
+    return ConstrainedBox(
+      constraints: const BoxConstraints(maxWidth: 360),
+      child: Semantics(
+        button: true,
+        enabled: !isLoading,
+        label: 'Continue with Google',
+        child: SizedBox(
+          width: double.infinity,
+          height: 52,
+          child: ElevatedButton(
+            onPressed: isLoading ? null : onPressed,
+            style: ElevatedButton.styleFrom(
+              backgroundColor: AppColors.white,
+              foregroundColor: AppColors.lightOnSurface,
+              disabledBackgroundColor: AppColors.white.withValues(alpha: 0.9),
+              disabledForegroundColor: AppColors.lightOnSurface.withValues(
+                alpha: 0.7,
+              ),
+              elevation: 0,
+              minimumSize: const Size(0, 52),
+              padding: const EdgeInsets.symmetric(horizontal: 20),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(28),
+              ),
+            ),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (isLoading)
+                  const SizedBox(
+                    width: 20,
+                    height: 20,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2.2,
+                      color: AppColors.lightOnSurface,
+                    ),
+                  )
+                else
+                  SvgPicture.asset(
+                    AssetPaths.googleLogoSvg,
+                    width: 20,
+                    height: 20,
+                  ),
+                const SizedBox(width: 12),
+                Flexible(
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Text(
+                      'Continue with Google',
+                      maxLines: 1,
+                      style: textStyles.labelLarge.copyWith(
+                        color: AppColors.lightOnSurface,
+                        fontWeight: FontWeight.w600,
                       ),
                     ),
                   ),
                 ),
-              ),
+              ],
             ),
           ),
         ),
       ),
     );
   }
-  // endregion
 }

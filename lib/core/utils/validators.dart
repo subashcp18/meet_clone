@@ -15,39 +15,6 @@ abstract final class Validators {
     return null;
   }
 
-  static String? password(String? value) {
-    final raw = value ?? '';
-    if (raw.isEmpty) {
-      return 'Enter a password';
-    }
-    if (raw.length < 6) {
-      return 'Password must be at least 6 characters';
-    }
-    return null;
-  }
-
-  static String? fullName(String? value) {
-    final trimmed = value?.trim() ?? '';
-    if (trimmed.isEmpty) {
-      return 'Enter your full name';
-    }
-    if (trimmed.length < 2) {
-      return 'Name must be at least 2 characters';
-    }
-    return null;
-  }
-
-  static String? confirmPassword(String? value, String expectedPassword) {
-    final raw = value ?? '';
-    if (raw.isEmpty) {
-      return 'Confirm your password';
-    }
-    if (raw != expectedPassword) {
-      return 'Passwords do not match';
-    }
-    return null;
-  }
-
   static String extractMeetingCode(String input) {
     final trimmed = input.trim().toLowerCase();
     if (trimmed.isEmpty) {

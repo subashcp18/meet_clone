@@ -33,7 +33,7 @@ final class AuthControllerProvider
   AuthController create() => AuthController();
 }
 
-String _$authControllerHash() => r'aba50ca9bda6b1d942449526912bdc88e728ade8';
+String _$authControllerHash() => r'0e5ca6340bdab1552c616ecdf9c061e76b60af16';
 
 abstract class _$AuthController extends $AsyncNotifier<Profile?> {
   FutureOr<Profile?> build();
@@ -57,7 +57,7 @@ abstract class _$AuthController extends $AsyncNotifier<Profile?> {
 final loginControllerProvider = LoginControllerProvider._();
 
 final class LoginControllerProvider
-    extends $NotifierProvider<LoginController, AuthFormState> {
+    extends $NotifierProvider<LoginController, LoginState> {
   LoginControllerProvider._()
     : super(
         from: null,
@@ -77,133 +77,27 @@ final class LoginControllerProvider
   LoginController create() => LoginController();
 
   /// {@macro riverpod.override_with_value}
-  Override overrideWithValue(AuthFormState value) {
+  Override overrideWithValue(LoginState value) {
     return $ProviderOverride(
       origin: this,
-      providerOverride: $SyncValueProvider<AuthFormState>(value),
+      providerOverride: $SyncValueProvider<LoginState>(value),
     );
   }
 }
 
-String _$loginControllerHash() => r'172c7561827b35124c7ea39c63d2e7d8c1fa35fb';
+String _$loginControllerHash() => r'2b563a7fb2c69a8efc04be37ea886d2be70ffc50';
 
-abstract class _$LoginController extends $Notifier<AuthFormState> {
-  AuthFormState build();
+abstract class _$LoginController extends $Notifier<LoginState> {
+  LoginState build();
   @$mustCallSuper
   @override
   void runBuild() {
-    final ref = this.ref as $Ref<AuthFormState, AuthFormState>;
+    final ref = this.ref as $Ref<LoginState, LoginState>;
     final element =
         ref.element
             as $ClassProviderElement<
-              AnyNotifier<AuthFormState, AuthFormState>,
-              AuthFormState,
-              Object?,
-              Object?
-            >;
-    element.handleCreate(ref, build);
-  }
-}
-
-@ProviderFor(RegisterController)
-final registerControllerProvider = RegisterControllerProvider._();
-
-final class RegisterControllerProvider
-    extends $NotifierProvider<RegisterController, AuthFormState> {
-  RegisterControllerProvider._()
-    : super(
-        from: null,
-        argument: null,
-        retry: null,
-        name: r'registerControllerProvider',
-        isAutoDispose: true,
-        dependencies: null,
-        $allTransitiveDependencies: null,
-      );
-
-  @override
-  String debugGetCreateSourceHash() => _$registerControllerHash();
-
-  @$internal
-  @override
-  RegisterController create() => RegisterController();
-
-  /// {@macro riverpod.override_with_value}
-  Override overrideWithValue(AuthFormState value) {
-    return $ProviderOverride(
-      origin: this,
-      providerOverride: $SyncValueProvider<AuthFormState>(value),
-    );
-  }
-}
-
-String _$registerControllerHash() =>
-    r'9ff59a635cc5f431f5d0740aa95234c992ac00c0';
-
-abstract class _$RegisterController extends $Notifier<AuthFormState> {
-  AuthFormState build();
-  @$mustCallSuper
-  @override
-  void runBuild() {
-    final ref = this.ref as $Ref<AuthFormState, AuthFormState>;
-    final element =
-        ref.element
-            as $ClassProviderElement<
-              AnyNotifier<AuthFormState, AuthFormState>,
-              AuthFormState,
-              Object?,
-              Object?
-            >;
-    element.handleCreate(ref, build);
-  }
-}
-
-@ProviderFor(ForgotPasswordController)
-final forgotPasswordControllerProvider = ForgotPasswordControllerProvider._();
-
-final class ForgotPasswordControllerProvider
-    extends $NotifierProvider<ForgotPasswordController, AuthFormState> {
-  ForgotPasswordControllerProvider._()
-    : super(
-        from: null,
-        argument: null,
-        retry: null,
-        name: r'forgotPasswordControllerProvider',
-        isAutoDispose: true,
-        dependencies: null,
-        $allTransitiveDependencies: null,
-      );
-
-  @override
-  String debugGetCreateSourceHash() => _$forgotPasswordControllerHash();
-
-  @$internal
-  @override
-  ForgotPasswordController create() => ForgotPasswordController();
-
-  /// {@macro riverpod.override_with_value}
-  Override overrideWithValue(AuthFormState value) {
-    return $ProviderOverride(
-      origin: this,
-      providerOverride: $SyncValueProvider<AuthFormState>(value),
-    );
-  }
-}
-
-String _$forgotPasswordControllerHash() =>
-    r'a90fc8e5627dc63d177a71daceec6e0a0bf1acca';
-
-abstract class _$ForgotPasswordController extends $Notifier<AuthFormState> {
-  AuthFormState build();
-  @$mustCallSuper
-  @override
-  void runBuild() {
-    final ref = this.ref as $Ref<AuthFormState, AuthFormState>;
-    final element =
-        ref.element
-            as $ClassProviderElement<
-              AnyNotifier<AuthFormState, AuthFormState>,
-              AuthFormState,
+              AnyNotifier<LoginState, LoginState>,
+              LoginState,
               Object?,
               Object?
             >;

@@ -5,23 +5,24 @@ import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:google_sign_in/google_sign_in.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'package:meet_clone/app.dart';
+import 'package:meet_clone/core/config/app_env.dart';
 import 'package:meet_clone/core/constants/asset_paths.dart';
 import 'package:meet_clone/core/network/api_exception.dart';
 import 'package:meet_clone/core/network/api_result.dart';
 import 'package:meet_clone/core/services/sound_service.dart';
+import 'package:meet_clone/core/theme/app_colors.dart';
+import 'package:meet_clone/core/theme/app_theme.dart';
 import 'package:meet_clone/core/theme/theme_provider.dart';
-import 'package:meet_clone/features/settings/presentation/screens/settings_screen.dart';
-import 'package:meet_clone/features/settings/providers/settings_provider.dart';
 import 'package:meet_clone/core/utils/qr_payload.dart';
 import 'package:meet_clone/core/utils/validators.dart';
 import 'package:meet_clone/features/auth/data/models/profile.dart';
-import 'package:meet_clone/features/auth/presentation/screens/forgot_password_screen.dart';
+import 'package:meet_clone/features/auth/data/repositories/auth_repository.dart';
 import 'package:meet_clone/features/auth/presentation/screens/login_screen.dart';
-import 'package:meet_clone/features/auth/presentation/screens/register_screen.dart';
 import 'package:meet_clone/features/auth/providers/auth_provider.dart';
 import 'package:meet_clone/features/home/presentation/screens/home_screen.dart';
 import 'package:meet_clone/features/home/presentation/screens/join_with_code_screen.dart';
@@ -38,21 +39,13 @@ import 'package:meet_clone/features/meeting/presentation/participants/participan
 import 'package:meet_clone/features/meeting/presentation/widgets/meeting_qr_sheet.dart';
 import 'package:meet_clone/features/meeting/providers/in_call_ui_provider.dart';
 import 'package:meet_clone/features/meeting/providers/meeting_session_provider.dart';
+import 'package:meet_clone/features/settings/presentation/screens/settings_screen.dart';
+import 'package:meet_clone/features/settings/providers/settings_provider.dart';
 
 void main() {
-  test('Validators cover auth and meeting code rules', () {
+  test('Validators cover email and meeting code rules', () {
     expect(Validators.email('user@example.com'), isNull);
     expect(Validators.email('bad'), isNotNull);
-
-    expect(Validators.password('123456'), isNull);
-    expect(Validators.password('12345'), isNotNull);
-    expect(Validators.password(''), isNotNull);
-
-    expect(Validators.fullName('Alex Morgan'), isNull);
-    expect(Validators.fullName('A'), isNotNull);
-
-    expect(Validators.confirmPassword('secret12', 'secret12'), isNull);
-    expect(Validators.confirmPassword('secret13', 'secret12'), isNotNull);
 
     expect(Validators.meetingCode('abc-defg-hij'), isNull);
     expect(Validators.meetingCode('https://meet.clone/abc-defg-hij'), isNull);
@@ -60,7 +53,32 @@ void main() {
     expect(Validators.meetingCode('invalid'), isNotNull);
   });
 
-  test('ApiException maps AuthException, PostgrestException, and Edge Function codes', () {
+  test('AppEnv validates GOOGLE_WEB_CLIENT_ID format', () {
+    expect(
+      AppEnv.isValidGoogleWebClientId('12345-abc.apps.googleusercontent.com'),
+      isTrue,
+    );
+    expect(AppEnv.isValidGoogleWebClientId(''), isFalse);
+    expect(AppEnv.isValidGoogleWebClientId('.apps.googleusercontent.com'), isFalse);
+    expect(AppEnv.isValidGoogleWebClientId('12345.example.com'), isFalse);
+
+    expect(
+      AppEnv.validateGoogleWebClientId(' 123-xyz.apps.googleusercontent.com '),
+      '123-xyz.apps.googleusercontent.com',
+    );
+    expect(
+      () => AppEnv.validateGoogleWebClientId(''),
+      throwsA(
+        isA<StateError>().having(
+          (e) => e.message,
+          'message',
+          contains('GOOGLE_WEB_CLIENT_ID'),
+        ),
+      ),
+    );
+  });
+
+  test('ApiException maps GoogleSignInException, AuthException, PostgrestException, and Edge Function codes', () {
     expect(const NetworkException().message, isNotEmpty);
     expect(const TimeoutException().message, isNotEmpty);
     expect(const UnauthorizedException().message, isNotEmpty);
@@ -69,29 +87,44 @@ void main() {
     expect(const UnknownException().message, isNotEmpty);
 
     expect(
-      ApiException.fromAuthException(
-        const AuthException('Invalid login credentials'),
+      ApiException.fromGoogleSignInException(
+        const GoogleSignInException(
+          code: GoogleSignInExceptionCode.clientConfigurationError,
+          description: 'DEVELOPER_ERROR code: 10',
+        ),
+      ).message,
+      ApiException.googleConfigErrorMessage,
+    );
+    expect(
+      ApiException.fromGoogleSignInException(
+        const GoogleSignInException(
+          code: GoogleSignInExceptionCode.unknownError,
+          description: '10: Developer error reauth failed',
+        ),
+      ).message,
+      ApiException.googleConfigErrorMessage,
+    );
+    expect(
+      ApiException.fromGoogleSignInException(
+        const GoogleSignInException(
+          code: GoogleSignInExceptionCode.unknownError,
+          description: '7: NETWORK_ERROR Unable to resolve host',
+        ),
       ),
-      isA<UnauthorizedException>(),
+      isA<NetworkException>(),
     );
     expect(
       ApiException.fromAuthException(
-        const AuthException('User already registered'),
+        AuthRetryableFetchException(message: 'Connection failed'),
       ),
-      isA<ValidationException>(),
-    );
-    expect(
-      ApiException.fromAuthException(
-        const AuthException('Password should be at least 6 characters'),
-      ),
-      isA<ValidationException>(),
+      isA<NetworkException>(),
     );
     expect(
       ApiException.fromAuthException(
         const AuthException(
-          'Email rate limit exceeded',
+          'Rate limit exceeded',
           statusCode: '429',
-          code: 'over_email_send_rate_limit',
+          code: 'over_request_rate_limit',
         ),
       ).statusCode,
       429,
@@ -199,7 +232,7 @@ void main() {
   });
 
   testWidgets(
-    'Auth flows: register -> Home, sign out -> Login, wrong password, existing email, sign in, session restore',
+    'Google auth flow: sign in -> Home -> Settings name/email -> sign out -> session restore',
     (WidgetTester tester) async {
       SharedPreferences.setMockInitialValues({});
       final prefs = await SharedPreferences.getInstance();
@@ -216,27 +249,19 @@ void main() {
           child: const MeetCloneApp(),
         ),
       );
-      await tester.pumpAndSettle();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 450));
 
       expect(container.read(authControllerProvider).value, isNull);
-      expect(find.text('Sign in'), findsNWidgets(2));
+      expect(find.text('Continue with Google'), findsOneWidget);
+      expect(find.text('Video meetings, anywhere'), findsOneWidget);
 
-      await tester.tap(find.text('Create account'));
-      await tester.pumpAndSettle();
-      expect(find.text('Create your account'), findsOneWidget);
-
-      final regFields = find.byType(TextFormField);
-      await tester.enterText(regFields.at(0), 'Alex Morgan');
-      await tester.enterText(regFields.at(1), 'alex@example.com');
-      await tester.enterText(regFields.at(2), 'secret12');
-      await tester.enterText(regFields.at(3), 'secret12');
-      await tester.ensureVisible(
-        find.widgetWithText(ElevatedButton, 'Create account'),
-      );
-      await tester.tap(find.widgetWithText(ElevatedButton, 'Create account'));
+      await tester.tap(find.text('Continue with Google'));
+      await tester.pump();
+      expect(find.byType(CircularProgressIndicator), findsOneWidget);
+      await tester.pump(const Duration(milliseconds: 250));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 250));
-      await tester.pumpAndSettle();
 
       expect(
         container.read(authControllerProvider).value?.displayName,
@@ -245,69 +270,27 @@ void main() {
       expect(find.text('Product Design Sync'), findsOneWidget);
 
       await tester.tap(find.byTooltip('Settings'));
-      await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pump();
+      expect(find.text('Alex Morgan'), findsOneWidget);
+      expect(find.text('alex.morgan@gmail.com'), findsOneWidget);
+
       await tester.tap(find.widgetWithText(OutlinedButton, 'Sign out'));
-      await tester.pumpAndSettle();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
       await tester.tap(find.widgetWithText(ElevatedButton, 'Sign out'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 200));
-      await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 450));
 
       expect(container.read(authControllerProvider).value, isNull);
-      expect(find.text('New here?'), findsOneWidget);
+      expect(find.text('Continue with Google'), findsOneWidget);
 
-      await tester.tap(find.text('Create account'));
-      await tester.pumpAndSettle();
-      final duplicateFields = find.byType(TextFormField);
-      await tester.enterText(duplicateFields.at(0), 'Alex Morgan');
-      await tester.enterText(duplicateFields.at(1), 'alex@example.com');
-      await tester.enterText(duplicateFields.at(2), 'secret12');
-      await tester.enterText(duplicateFields.at(3), 'secret12');
-      await tester.ensureVisible(
-        find.widgetWithText(ElevatedButton, 'Create account'),
-      );
-      await tester.tap(find.widgetWithText(ElevatedButton, 'Create account'));
+      await tester.tap(find.text('Continue with Google'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 250));
-      await tester.pumpAndSettle();
-
-      expect(
-        find.text('An account with this email already exists.'),
-        findsWidgets,
-      );
-
-      await tester.tap(find.byType(BackButton));
-      await tester.pumpAndSettle();
-
-      await tester.tap(find.text('Forgot password?'));
-      await tester.pumpAndSettle();
-      expect(find.text('Forgot your password?'), findsOneWidget);
-      await tester.enterText(find.byType(TextFormField), 'alex@example.com');
-      await tester.tap(find.text('Send reset link'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 250));
-      await tester.pumpAndSettle();
-      expect(
-        find.textContaining('Reset link sent to alex@example.com'),
-        findsOneWidget,
-      );
-      await tester.tap(find.byType(BackButton));
-      await tester.pumpAndSettle();
-
-      final loginFields = find.byType(TextFormField);
-      await tester.enterText(loginFields.at(0), 'alex@example.com');
-      await tester.enterText(loginFields.at(1), 'wrong99');
-      await tester.tap(find.widgetWithText(ElevatedButton, 'Sign in'));
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 250));
-      await tester.pumpAndSettle();
-      expect(find.text('Invalid email or password.'), findsWidgets);
-
-      await tester.enterText(loginFields.at(1), 'secret12');
-      await tester.tap(find.widgetWithText(ElevatedButton, 'Sign in'));
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 250));
-      await tester.pumpAndSettle();
 
       expect(find.text('Product Design Sync'), findsOneWidget);
 
@@ -328,46 +311,69 @@ void main() {
           child: const MeetCloneApp(),
         ),
       );
-      await tester.pumpAndSettle();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
 
       expect(find.text('Product Design Sync'), findsOneWidget);
     },
   );
 
   testWidgets(
-    'Auth screens render without overflow in portrait and landscape with keyboard',
+    'LoginScreen handles cancel silently, shows error SnackBar, stays dark, and adapts without overflow',
     (WidgetTester tester) async {
       SharedPreferences.setMockInitialValues({});
       final prefs = await SharedPreferences.getInstance();
+      final fakeRepo = _FakeAuthRepository();
+      addTearDown(fakeRepo.dispose);
+
       final container = ProviderContainer(
-        overrides: [sharedPreferencesProvider.overrideWithValue(prefs)],
+        overrides: [
+          sharedPreferencesProvider.overrideWithValue(prefs),
+          authRepositoryProvider.overrideWithValue(fakeRepo),
+        ],
       );
       addTearDown(container.dispose);
 
-      for (final size in const [Size(390, 844), Size(844, 390)]) {
-        for (final screen in const [
-          LoginScreen(),
-          RegisterScreen(),
-          ForgotPasswordScreen(),
-        ]) {
-          await tester.pumpWidget(
-            UncontrolledProviderScope(
-              container: container,
-              child: MaterialApp(
-                home: MediaQuery(
-                  data: MediaQueryData(
-                    size: size,
-                    viewInsets: const EdgeInsets.only(bottom: 300),
-                  ),
-                  child: screen,
+      for (final size in const [
+        Size(390, 844),
+        Size(844, 390),
+        Size(1024, 768),
+      ]) {
+        await tester.pumpWidget(
+          UncontrolledProviderScope(
+            container: container,
+            child: MaterialApp(
+              theme: AppTheme.lightTheme,
+              home: MediaQuery(
+                data: MediaQueryData(
+                  size: size,
+                  disableAnimations: true,
                 ),
+                child: const LoginScreen(),
               ),
             ),
-          );
-          await tester.pump();
-          expect(tester.takeException(), isNull);
-        }
+          ),
+        );
+        await tester.pump();
+        expect(tester.takeException(), isNull);
+        final scaffold = tester.widget<Scaffold>(find.byType(Scaffold));
+        expect(scaffold.backgroundColor, AppColors.darkSurface);
+        expect(find.text('Meet Clone'), findsOneWidget);
+        expect(find.text('Video meetings, anywhere'), findsOneWidget);
+        expect(find.text('Continue with Google'), findsOneWidget);
       }
+
+      fakeRepo.nextResult = const Success(null);
+      await tester.tap(find.text('Continue with Google'));
+      await tester.pump();
+      await tester.pump();
+      expect(find.byType(SnackBar), findsNothing);
+
+      fakeRepo.nextResult = const Failure(NetworkException());
+      await tester.tap(find.text('Continue with Google'));
+      await tester.pump();
+      await tester.pump();
+      expect(find.text(NetworkException.defaultMessage), findsOneWidget);
     },
   );
 
@@ -989,6 +995,47 @@ void main() {
     await tester.pump(const Duration(milliseconds: 100));
     container.dispose();
   });
+}
+
+class _FakeAuthRepository implements AuthRepository {
+  final StreamController<Profile?> _controller =
+      StreamController<Profile?>.broadcast();
+  Result<Profile?> nextResult = const Success(null);
+  Profile? _current;
+
+  @override
+  Profile? get currentUser => _current;
+
+  @override
+  Stream<Profile?> get authStateChanges => _controller.stream;
+
+  @override
+  Future<Result<Profile?>> signInWithGoogle() async {
+    return nextResult.when(
+      success: (profile) {
+        if (profile != null) {
+          _current = profile;
+          _controller.add(profile);
+        }
+        return Success(profile);
+      },
+      failure: Failure.new,
+    );
+  }
+
+  @override
+  Future<Result<void>> signOut() async {
+    _current = null;
+    _controller.add(null);
+    return const Success(null);
+  }
+
+  @override
+  Future<Result<Profile?>> getCurrentUser() async => Success(_current);
+
+  void dispose() {
+    _controller.close();
+  }
 }
 
 class _FakeSoundBackend implements SoundEffectBackend {
