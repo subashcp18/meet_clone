@@ -25,7 +25,7 @@ class AppEmptyState extends StatelessWidget {
     final textStyles = context.textStyles;
 
     return Center(
-      child: Padding(
+      child: SingleChildScrollView(
         padding: const EdgeInsets.all(24),
         child: Column(
           mainAxisSize: MainAxisSize.min,

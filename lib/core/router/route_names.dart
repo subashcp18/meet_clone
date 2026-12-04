@@ -9,6 +9,8 @@ abstract final class RouteNames {
   static const String lobby = 'lobby';
   static const String meeting = 'meeting';
   static const String settings = 'settings';
+  static const String privacy = 'privacy';
+  static const String help = 'help';
   // endregion
 
   // region: ROUTE PATHS
@@ -21,6 +23,8 @@ abstract final class RouteNames {
   static const String lobbyPath = '/lobby/:code';
   static const String meetingPath = '/meeting/:code';
   static const String settingsPath = '/settings';
+  static const String privacyPath = '/privacy';
+  static const String helpPath = '/help';
   // endregion
 
   // region: PATH BUILDERS

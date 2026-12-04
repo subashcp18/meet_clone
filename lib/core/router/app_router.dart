@@ -12,6 +12,8 @@ import '../../features/meeting/presentation/in_call/in_call_screen.dart';
 import '../../features/meeting/presentation/lobby/lobby_screen.dart';
 import '../../features/meeting/presentation/scanner/qr_scanner_screen.dart';
 import '../../features/schedule/presentation/screens/schedule_meeting_screen.dart';
+import '../../features/settings/presentation/screens/help_feedback_screen.dart';
+import '../../features/settings/presentation/screens/privacy_screen.dart';
 import '../../features/settings/presentation/screens/settings_screen.dart';
 import 'page_transitions.dart';
 import 'route_names.dart';
@@ -125,6 +127,18 @@ final appRouterProvider = Provider<GoRouter>((ref) {
         name: RouteNames.settings,
         pageBuilder: (context, state) =>
             cupertinoPage(state, const SettingsScreen()),
+      ),
+      GoRoute(
+        path: RouteNames.privacyPath,
+        name: RouteNames.privacy,
+        pageBuilder: (context, state) =>
+            cupertinoPage(state, const PrivacyScreen()),
+      ),
+      GoRoute(
+        path: RouteNames.helpPath,
+        name: RouteNames.help,
+        pageBuilder: (context, state) =>
+            cupertinoPage(state, const HelpFeedbackScreen()),
       ),
     ],
   );

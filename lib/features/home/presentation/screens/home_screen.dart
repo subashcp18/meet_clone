@@ -19,6 +19,7 @@ import '../../../meeting/data/repositories/moderation_repository.dart';
 import '../../../meeting/presentation/widgets/meeting_qr_sheet.dart';
 import '../../providers/home_provider.dart';
 import '../widgets/account_popup.dart';
+import '../widgets/home_drawer.dart';
 import '../widgets/meeting_list_card.dart';
 import '../widgets/new_meeting_sheet.dart';
 
@@ -33,8 +34,10 @@ class HomeScreen extends ConsumerStatefulWidget {
 
 class _HomeScreenState extends ConsumerState<HomeScreen>
     with WidgetsBindingObserver {
+  final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
   bool _transitionCompleted = false;
   bool _didScheduleTransitionInit = false;
+  bool _isNavigatingFromDrawer = false;
   VoidCallback? _cancelTransitionInit;
 
   @override
@@ -82,6 +85,28 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
 
   Future<void> _openJoinWithCode() async {
     await context.pushNamed(RouteNames.join);
+  }
+
+  Future<void> _navigateFromDrawer(String routePath) async {
+    if (_isNavigatingFromDrawer) {
+      return;
+    }
+    _isNavigatingFromDrawer = true;
+    try {
+      final disableAnimations = MediaQuery.disableAnimationsOf(context);
+      _scaffoldKey.currentState?.closeDrawer();
+      await Future<void>.delayed(
+        disableAnimations
+            ? Duration.zero
+            : const Duration(milliseconds: 260),
+      );
+      if (!mounted) {
+        return;
+      }
+      await context.push(routePath);
+    } finally {
+      _isNavigatingFromDrawer = false;
+    }
   }
 
   Future<void> _confirmEndMeeting(OpenMeeting meeting) async {
@@ -178,11 +203,18 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
     }
 
     return Scaffold(
+      key: _scaffoldKey,
+      drawer: HomeDrawer(onNavigate: _navigateFromDrawer),
+      resizeToAvoidBottomInset: false,
       appBar: AppBar(
-        leading: IconButton(
-          icon: const Icon(Icons.menu_rounded),
-          tooltip: 'Settings',
-          onPressed: () => context.pushNamed(RouteNames.settings),
+        leading: Semantics(
+          button: true,
+          label: 'Menu',
+          child: IconButton(
+            icon: const Icon(Icons.menu_rounded),
+            tooltip: 'Menu',
+            onPressed: () => _scaffoldKey.currentState?.openDrawer(),
+          ),
         ),
         title: Row(
           mainAxisSize: MainAxisSize.min,

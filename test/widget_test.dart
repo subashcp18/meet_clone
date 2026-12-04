@@ -4,18 +4,24 @@ import 'package:audioplayers/audioplayers.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
 import 'package:google_sign_in/google_sign_in.dart';
+import 'package:package_info_plus/package_info_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'package:meet_clone/app.dart';
 import 'package:meet_clone/core/config/app_env.dart';
+import 'package:meet_clone/core/constants/app_constants.dart';
 import 'package:meet_clone/core/constants/asset_paths.dart';
 import 'package:meet_clone/core/network/api_exception.dart';
 import 'package:meet_clone/core/network/api_result.dart';
+import 'package:meet_clone/core/router/app_router.dart';
+import 'package:meet_clone/core/router/route_names.dart';
+import 'package:meet_clone/core/services/app_info_service.dart';
 import 'package:meet_clone/core/services/sound_service.dart';
 import 'package:meet_clone/core/theme/app_colors.dart';
 import 'package:meet_clone/core/theme/app_theme.dart';
@@ -42,6 +48,8 @@ import 'package:meet_clone/features/meeting/presentation/participants/participan
 import 'package:meet_clone/features/meeting/presentation/widgets/meeting_qr_sheet.dart';
 import 'package:meet_clone/features/meeting/providers/in_call_ui_provider.dart';
 import 'package:meet_clone/features/meeting/providers/meeting_session_provider.dart';
+import 'package:meet_clone/features/settings/presentation/screens/help_feedback_screen.dart';
+import 'package:meet_clone/features/settings/presentation/screens/privacy_screen.dart';
 import 'package:meet_clone/features/settings/presentation/screens/settings_screen.dart';
 import 'package:meet_clone/features/settings/providers/settings_provider.dart';
 
@@ -272,8 +280,12 @@ void main() {
       );
       expect(find.text('Product Design Sync'), findsOneWidget);
 
-      await tester.tap(find.byTooltip('Settings'));
+      await tester.tap(find.byTooltip('Menu'));
       await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.tap(find.text('Settings'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
       await tester.pump(const Duration(milliseconds: 600));
       expect(find.text('Alex Morgan'), findsOneWidget);
       expect(find.text('alex.morgan@gmail.com'), findsOneWidget);
@@ -1164,6 +1176,275 @@ void main() {
     await tester.pump(const Duration(milliseconds: 100));
     container.dispose();
   });
+
+  testWidgets(
+    'Home navigation drawer opens, closes on back, navigates to Settings/Privacy/Help with CupertinoPage, and renders cleanly in landscape and dark mode',
+    (WidgetTester tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final prefs = await SharedPreferences.getInstance();
+      PackageInfo.setMockInitialValues(
+        appName: 'Meet Clone',
+        packageName: 'com.example.meet_clone',
+        version: '2.4.1',
+        buildNumber: '42',
+        buildSignature: '',
+      );
+
+      final authRepo = _FakeAuthRepository();
+      authRepo.nextResult = const Success(
+        Profile(
+          id: 'u-google',
+          displayName: 'Alex Morgan',
+          email: 'alex.morgan@gmail.com',
+        ),
+      );
+      addTearDown(authRepo.dispose);
+
+      final container = ProviderContainer(
+        overrides: [
+          sharedPreferencesProvider.overrideWithValue(prefs),
+          authRepositoryProvider.overrideWithValue(authRepo),
+          meetingRepositoryProvider.overrideWithValue(_EmptyMeetingRepository()),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: const MeetCloneApp(),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+
+      final router = container.read(appRouterProvider);
+      router.go(RouteNames.privacyPath);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+      expect(find.text('Continue with Google'), findsOneWidget);
+
+      await tester.tap(find.text('Continue with Google'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+      await tester.pump();
+
+      final menuFinder = find.byTooltip('Menu');
+      expect(menuFinder, findsOneWidget);
+      expect(find.bySemanticsLabel('Menu'), findsWidgets);
+
+      await tester.tap(menuFinder);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+
+      expect(find.byType(Drawer), findsOneWidget);
+      expect(find.text('Version 2.4.1'), findsOneWidget);
+      expect(find.text('Privacy'), findsOneWidget);
+      expect(find.text('Help & feedback'), findsOneWidget);
+
+      final scaffoldElement = tester.element(
+        find.byWidgetPredicate((w) => w is Scaffold && w.drawer != null),
+      );
+      final scaffoldState = tester.state<ScaffoldState>(
+        find.byElementPredicate((e) => e == scaffoldElement),
+      );
+      expect(scaffoldState.isDrawerOpen, isTrue);
+
+      await Navigator.of(scaffoldElement).maybePop();
+      await tester.pumpAndSettle();
+      expect(scaffoldState.isDrawerOpen, isFalse);
+      expect(find.text('No upcoming meetings'), findsOneWidget);
+
+      final rootNav = tester.state<NavigatorState>(find.byType(Navigator).first);
+
+      await tester.tap(menuFinder);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.tap(find.text('Privacy'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.pump(const Duration(milliseconds: 600));
+      expect(rootNav.widget.pages.last, isA<CupertinoPage<dynamic>>());
+      expect(find.text('Last updated: December 4, 2026'), findsOneWidget);
+      expect(find.textContaining(AppConstants.feedbackEmail), findsWidgets);
+
+      rootNav.pop();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 600));
+      expect(scaffoldState.isDrawerOpen, isFalse);
+
+      await tester.tap(menuFinder);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.tap(find.text('Help & feedback'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.pump(const Duration(milliseconds: 600));
+      expect(rootNav.widget.pages.last, isA<CupertinoPage<dynamic>>());
+      expect(find.text('Frequently asked questions'), findsOneWidget);
+
+      rootNav.pop();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 600));
+      expect(scaffoldState.isDrawerOpen, isFalse);
+
+      await container
+          .read(themeModeProvider.notifier)
+          .setThemeMode(ThemeMode.dark);
+      await tester.binding.setSurfaceSize(const Size(844, 390));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.pump();
+      await tester.tap(menuFinder);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(tester.takeException(), isNull);
+      expect(find.text('Version 2.4.1'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'PrivacyScreen renders content cleanly without overflow in light and dark modes',
+    (WidgetTester tester) async {
+      for (final theme in [AppTheme.lightTheme, AppTheme.darkTheme]) {
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: theme,
+            home: const PrivacyScreen(),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        expect(find.text('Last updated: December 4, 2026'), findsOneWidget);
+        expect(
+          find.textContaining('automatically deleted 7 days'),
+          findsOneWidget,
+        );
+        expect(
+          find.text('Contact: ${AppConstants.feedbackEmail}'),
+          findsOneWidget,
+        );
+      }
+    },
+  );
+
+  testWidgets(
+    'HelpFeedbackScreen expands all FAQs, formats mailto URI, and copies email on fallback',
+    (WidgetTester tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final prefs = await SharedPreferences.getInstance();
+      PackageInfo.setMockInitialValues(
+        appName: 'Meet Clone',
+        packageName: 'com.example.meet_clone',
+        version: '3.1.4',
+        buildNumber: '12',
+        buildSignature: '',
+      );
+
+      String? copiedText;
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        (MethodCall call) async {
+          if (call.method == 'Clipboard.setData') {
+            final args = call.arguments as Map<dynamic, dynamic>;
+            copiedText = args['text'] as String?;
+          }
+          return null;
+        },
+      );
+      addTearDown(
+        () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          SystemChannels.platform,
+          null,
+        ),
+      );
+
+      final launchedUris = <Uri>[];
+      var shouldLaunchSucceed = true;
+
+      final container = ProviderContainer(
+        overrides: [
+          sharedPreferencesProvider.overrideWithValue(prefs),
+          mailLauncherProvider.overrideWithValue((Uri uri) async {
+            launchedUris.add(uri);
+            return shouldLaunchSucceed;
+          }),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp(
+            theme: AppTheme.lightTheme,
+            home: const HelpFeedbackScreen(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      const faqPairs = [
+        (
+          'How do I join a meeting?',
+          'Tap Join with a code on Home, then type the meeting code or tap Scan QR code on the Join screen.',
+        ),
+        (
+          'Why do I have to wait after I ask to join?',
+          'The host must admit you before you enter the meeting.',
+        ),
+        (
+          'What is the difference between leaving and ending a meeting?',
+          'Leaving keeps the meeting open and the host can rejoin from Home under Ongoing. Ending closes the meeting for everyone.',
+        ),
+        (
+          'How do I pin someone?',
+          'Open the three-dot menu on their video tile and choose Pin. Only you see the pinned tile.',
+        ),
+        (
+          'Camera or microphone is not working.',
+          "Check camera and microphone permissions in your phone's settings, then rejoin the meeting.",
+        ),
+        (
+          'How do I share my meeting?',
+          'Copy the meeting code, share it, or show the QR code from the ongoing meeting menu on Home, the lobby, or the in-call menu.',
+        ),
+        (
+          'How do I sign out?',
+          'Tap your photo at the top right of Home, then tap Sign out.',
+        ),
+      ];
+      for (final (question, answer) in faqPairs) {
+        final qFinder = find.text(question);
+        await tester.scrollUntilVisible(qFinder, 200);
+        await tester.tap(qFinder);
+        await tester.pumpAndSettle();
+        expect(find.text(answer), findsOneWidget);
+      }
+
+      final buttonFinder = find.text('Send feedback by email');
+      await tester.scrollUntilVisible(buttonFinder, 200);
+      await tester.ensureVisible(buttonFinder);
+      await tester.pumpAndSettle();
+
+      await tester.tap(buttonFinder);
+      await tester.pumpAndSettle();
+
+      expect(launchedUris.length, 1);
+      final uri = launchedUris.single;
+      expect(uri.scheme, 'mailto');
+      expect(uri.path, AppConstants.feedbackEmail);
+      expect(uri.queryParameters['subject'], 'Feedback for Meet Clone');
+      expect(uri.queryParameters['body'], contains('---'));
+      expect(uri.queryParameters['body'], contains('3.1.4'));
+
+      shouldLaunchSucceed = false;
+      await tester.tap(buttonFinder);
+      await tester.pumpAndSettle();
+
+      expect(copiedText, AppConstants.feedbackEmail);
+      expect(find.text('Email address copied'), findsOneWidget);
+    },
+  );
 }
 
 class _CountingMeetingRepository extends _EmptyMeetingRepository {
