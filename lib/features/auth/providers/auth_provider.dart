@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 
+import '../../../core/network/api_result.dart';
 import '../data/models/profile.dart';
 import '../data/repositories/auth_repository.dart';
 
@@ -21,8 +22,8 @@ class LoginState {
 
 @Riverpod(keepAlive: true)
 class AuthController extends _$AuthController {
-  // region: STATE & BUILD
   StreamSubscription<Profile?>? _authSubscription;
+  bool _holdSignedOutRedirect = false;
 
   @override
   Future<Profile?> build() async {
@@ -31,9 +32,15 @@ class AuthController extends _$AuthController {
     await _authSubscription?.cancel();
     _authSubscription = repository.authStateChanges.listen(
       (profile) {
+        if (_holdSignedOutRedirect && profile == null) {
+          return;
+        }
         state = AsyncData(profile);
       },
       onError: (Object error, StackTrace stackTrace) {
+        if (_holdSignedOutRedirect) {
+          return;
+        }
         state = AsyncError(error, stackTrace);
       },
     );
@@ -48,19 +55,32 @@ class AuthController extends _$AuthController {
       failure: (exception) => throw exception,
     );
   }
-  // endregion
 
-  // region: ACTIONS
-  Future<void> signOut() async {
-    state = const AsyncLoading();
-    await ref.read(authRepositoryProvider).signOut();
-    state = const AsyncData(null);
+  Future<Result<void>> signOut({VoidCallback? beforeRedirect}) async {
+    _holdSignedOutRedirect = true;
+    try {
+      final result = await ref.read(authRepositoryProvider).signOut();
+      return result.when(
+        success: (_) {
+          beforeRedirect?.call();
+          _holdSignedOutRedirect = false;
+          state = const AsyncData(null);
+          return const Success(null);
+        },
+        failure: (exception) {
+          _holdSignedOutRedirect = false;
+          return Failure(exception);
+        },
+      );
+    } catch (error) {
+      _holdSignedOutRedirect = false;
+      rethrow;
+    }
   }
 
   void retrySessionRestore() {
     ref.invalidateSelf();
   }
-  // endregion
 }
 
 @riverpod

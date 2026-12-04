@@ -11,6 +11,7 @@ import '../../../../core/network/api_exception.dart';
 import '../../../../core/network/supabase_provider.dart';
 import '../../../../core/router/route_names.dart';
 import '../../../../core/utils/extensions.dart';
+import '../../../../core/utils/route_transition_runner.dart';
 import '../../../../core/widgets/app_error_banner.dart';
 import '../../../../core/widgets/app_loading_indicator.dart';
 import '../../../../core/widgets/app_user_avatar.dart';
@@ -46,22 +47,33 @@ class _LobbyScreenState extends ConsumerState<LobbyScreen> {
   bool _cameraPermissionDenied = false;
   bool _micPermissionDenied = false;
   bool _hasPermanentlyDeniedPermission = false;
+  bool _transitionCompleted = false;
+  bool _didScheduleTransitionInit = false;
+  VoidCallback? _cancelTransitionInit;
 
   @override
-  void initState() {
-    super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) {
-        return;
-      }
-      ref.read(meetingSessionProvider.notifier).clearJoinError();
-      ref.invalidate(meetingPreviewProvider(widget.code));
-      _initPermissionsAndPreview();
-    });
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (!_didScheduleTransitionInit) {
+      _didScheduleTransitionInit = true;
+      _cancelTransitionInit = runAfterRouteTransition(context, () {
+        if (!mounted) {
+          return;
+        }
+        setState(() {
+          _transitionCompleted = true;
+        });
+        ref.read(meetingSessionProvider.notifier).clearJoinError();
+        ref.invalidate(meetingPreviewProvider(widget.code));
+        unawaited(_initPermissionsAndPreview());
+      });
+    }
   }
 
   @override
   void dispose() {
+    _cancelTransitionInit?.call();
+    _cancelTransitionInit = null;
     unawaited(_releasePreviewTrack());
     super.dispose();
   }
@@ -354,7 +366,9 @@ class _LobbyScreenState extends ConsumerState<LobbyScreen> {
   @override
   Widget build(BuildContext context) {
     final session = ref.watch(meetingSessionProvider);
-    final previewAsync = ref.watch(meetingPreviewProvider(widget.code));
+    final previewAsync = _transitionCompleted
+        ? ref.watch(meetingPreviewProvider(widget.code))
+        : const AsyncLoading<MeetingPreview>();
     final authUser = ref.watch(authControllerProvider).asData?.value;
     final authEmail = authUser?.email ?? authUser?.displayName ?? 'You';
     final useMock = ref.watch(useMockApiProvider);
@@ -712,15 +726,17 @@ class _CameraPreviewCard extends StatelessWidget {
                       constraints.maxHeight <= 0) {
                     return const SizedBox.shrink();
                   }
-                  return SizedBox(
-                    width: constraints.maxWidth,
-                    height: constraints.maxHeight,
-                    child: VideoTrackRenderer(
-                      previewTrack!,
-                      fit: VideoViewFit.cover,
-                      mirrorMode: isFrontCamera
-                          ? VideoViewMirrorMode.mirror
-                          : VideoViewMirrorMode.off,
+                  return RepaintBoundary(
+                    child: SizedBox(
+                      width: constraints.maxWidth,
+                      height: constraints.maxHeight,
+                      child: VideoTrackRenderer(
+                        previewTrack!,
+                        fit: VideoViewFit.cover,
+                        mirrorMode: isFrontCamera
+                            ? VideoViewMirrorMode.mirror
+                            : VideoViewMirrorMode.off,
+                      ),
                     ),
                   );
                 },

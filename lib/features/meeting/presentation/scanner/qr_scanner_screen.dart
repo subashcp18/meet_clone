@@ -14,6 +14,7 @@ import '../../../../core/router/route_names.dart';
 import '../../../../core/theme/app_theme.dart';
 import '../../../../core/utils/extensions.dart';
 import '../../../../core/utils/qr_payload.dart';
+import '../../../../core/utils/route_transition_runner.dart';
 import '../../../../core/widgets/app_loading_indicator.dart';
 import '../../providers/meeting_session_provider.dart';
 
@@ -37,6 +38,8 @@ class _QrScannerScreenState extends ConsumerState<QrScannerScreen>
   _ScannerPermissionState _permissionState = _ScannerPermissionState.checking;
   bool _isProcessing = false;
   bool _isDisposingController = false;
+  bool _didScheduleTransitionInit = false;
+  VoidCallback? _cancelTransitionInit;
   String? _lastInvalidValue;
   DateTime? _lastInvalidAt;
 
@@ -44,11 +47,25 @@ class _QrScannerScreenState extends ConsumerState<QrScannerScreen>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    unawaited(_initCameraPermission());
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (!_didScheduleTransitionInit) {
+      _didScheduleTransitionInit = true;
+      _cancelTransitionInit = runAfterRouteTransition(context, () {
+        if (mounted) {
+          unawaited(_initCameraPermission());
+        }
+      });
+    }
   }
 
   @override
   void dispose() {
+    _cancelTransitionInit?.call();
+    _cancelTransitionInit = null;
     WidgetsBinding.instance.removeObserver(this);
     unawaited(_releaseController());
     super.dispose();
@@ -236,24 +253,26 @@ class _QrScannerScreenState extends ConsumerState<QrScannerScreen>
           children: [
             if (_permissionState == _ScannerPermissionState.granted &&
                 controller != null)
-              MobileScanner(
-                controller: controller,
-                useAppLifecycleState: false,
-                fit: BoxFit.cover,
-                onDetect: _onDetect,
-                errorBuilder: (context, error) {
-                  return Center(
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 24),
-                      child: Text(
-                        error.errorDetails?.message ??
-                            'Unable to start camera preview.',
-                        style: textStyles.bodyMedium,
-                        textAlign: TextAlign.center,
+              RepaintBoundary(
+                child: MobileScanner(
+                  controller: controller,
+                  useAppLifecycleState: false,
+                  fit: BoxFit.cover,
+                  onDetect: _onDetect,
+                  errorBuilder: (context, error) {
+                    return Center(
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 24),
+                        child: Text(
+                          error.errorDetails?.message ??
+                              'Unable to start camera preview.',
+                          style: textStyles.bodyMedium,
+                          textAlign: TextAlign.center,
+                        ),
                       ),
-                    ),
-                  );
-                },
+                    );
+                  },
+                ),
               ),
             if (_permissionState == _ScannerPermissionState.granted &&
                 controller != null)

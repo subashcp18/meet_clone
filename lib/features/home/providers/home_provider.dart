@@ -8,7 +8,7 @@ part 'home_provider.g.dart';
 
 enum HomeTab { meet, calendar }
 
-@riverpod
+@Riverpod(keepAlive: true)
 class HomeTabNotifier extends _$HomeTabNotifier {
   @override
   HomeTab build() => HomeTab.meet;

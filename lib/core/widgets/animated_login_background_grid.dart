@@ -304,9 +304,10 @@ class _AnimatedLoginBackgroundGridState
     final dpr = MediaQuery.devicePixelRatioOf(context);
     final disableAnimations = MediaQuery.disableAnimationsOf(context);
 
-    return ColoredBox(
-      color: AppColors.darkSurface,
-      child: LayoutBuilder(
+    return RepaintBoundary(
+      child: ColoredBox(
+        color: AppColors.darkSurface,
+        child: LayoutBuilder(
         builder: (context, constraints) {
           final width = constraints.maxWidth.isFinite
               ? constraints.maxWidth
@@ -379,6 +380,7 @@ class _AnimatedLoginBackgroundGridState
             ),
           );
         },
+      ),
       ),
     );
   }

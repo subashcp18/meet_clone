@@ -13,6 +13,7 @@ import '../../../../core/services/sound_service.dart';
 import '../../../../core/theme/app_theme.dart';
 import '../../../../core/utils/extensions.dart';
 import '../../../../core/utils/formatters.dart';
+import '../../../../core/utils/route_transition_runner.dart';
 import '../../../../core/widgets/app_empty_state.dart';
 import '../../../../core/widgets/app_error_state.dart';
 import '../../../../core/widgets/app_loading_indicator.dart';
@@ -69,6 +70,8 @@ class _InCallScreenState extends ConsumerState<InCallScreen>
   Set<String> _knownWaitingUserIds = const <String>{};
   bool _showDebugStats = false;
   CallDebugStatsSnapshot? _debugStats;
+  bool _didScheduleTransitionStart = false;
+  VoidCallback? _cancelTransitionStart;
 
   @override
   void initState() {
@@ -76,28 +79,38 @@ class _InCallScreenState extends ConsumerState<InCallScreen>
     WidgetsBinding.instance.addObserver(this);
     _sessionNotifier = ref.read(meetingSessionProvider.notifier);
     _soundService = ref.read(soundServiceProvider);
-    final initialAudio = ref.read(meetingSessionProvider).audioOutput;
-    unawaited(
-      _soundService!.preload(
-        isSpeakerOn: initialAudio == AudioOutputDevice.speaker,
-      ),
-    );
     unawaited(_setWakelock(true));
-    _heartbeatTimer = Timer.periodic(const Duration(seconds: 30), (_) {
-      if (mounted && !_didExitCall) {
-        ref.read(meetingSessionProvider.notifier).sendHeartbeat();
-      }
-    });
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) {
-        return;
-      }
-      _initializeCallConnection();
-    });
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (!_didScheduleTransitionStart) {
+      _didScheduleTransitionStart = true;
+      _cancelTransitionStart = runAfterRouteTransition(context, () {
+        if (!mounted || _didExitCall) {
+          return;
+        }
+        final initialAudio = ref.read(meetingSessionProvider).audioOutput;
+        unawaited(
+          _soundService?.preload(
+            isSpeakerOn: initialAudio == AudioOutputDevice.speaker,
+          ),
+        );
+        _heartbeatTimer ??= Timer.periodic(const Duration(seconds: 30), (_) {
+          if (mounted && !_didExitCall) {
+            ref.read(meetingSessionProvider.notifier).sendHeartbeat();
+          }
+        });
+        unawaited(_initializeCallConnection());
+      });
+    }
   }
 
   @override
   void dispose() {
+    _cancelTransitionStart?.call();
+    _cancelTransitionStart = null;
     WidgetsBinding.instance.removeObserver(this);
     _heartbeatTimer?.cancel();
     _heartbeatTimer = null;
@@ -932,10 +945,17 @@ class _InCallScreenState extends ConsumerState<InCallScreen>
         roomState.connectionStatus == RoomConnectionStatus.disconnected &&
         (roomState.hasConnectedOnce || roomState.errorMessage != null);
 
-    return Theme(
-      data: AppTheme.callTheme,
-      child: Scaffold(
-        backgroundColor: colors.callBackground,
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && !_didExitCall) {
+          unawaited(_handleEndCallPressed(session));
+        }
+      },
+      child: Theme(
+        data: AppTheme.callTheme,
+        child: Scaffold(
+          backgroundColor: colors.callBackground,
         body: Listener(
           behavior: HitTestBehavior.translucent,
           onPointerDown: (_) => uiNotifier.recordInteraction(),
@@ -1181,6 +1201,7 @@ class _InCallScreenState extends ConsumerState<InCallScreen>
             },
           ),
         ),
+      ),
       ),
     );
   }
@@ -1963,6 +1984,7 @@ class _ParticipantGrid extends StatelessWidget {
     final isRemote = !participant.isSelf;
     final trackInfo = tracksByIdentity[participant.userId];
     return ParticipantVideoTile(
+      key: ValueKey<String>(participant.userId),
       participant: participant,
       videoTrack: trackInfo?.videoTrack,
       mirrorVideo: participant.isSelf && isFrontCamera,

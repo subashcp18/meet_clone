@@ -234,16 +234,18 @@ class ParticipantVideoTile extends StatelessWidget {
     );
 
     if (onTap == null) {
-      return content;
+      return RepaintBoundary(child: content);
     }
 
-    return Material(
-      color: Colors.transparent,
-      borderRadius: BorderRadius.circular(16),
-      clipBehavior: Clip.antiAlias,
-      child: InkWell(
-        onTap: onTap,
-        child: content,
+    return RepaintBoundary(
+      child: Material(
+        color: Colors.transparent,
+        borderRadius: BorderRadius.circular(16),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: onTap,
+          child: content,
+        ),
       ),
     );
   }

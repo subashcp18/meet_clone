@@ -6,6 +6,7 @@ import '../../../../core/constants/app_constants.dart';
 import '../../../../core/network/api_exception.dart';
 import '../../../../core/router/route_names.dart';
 import '../../../../core/utils/extensions.dart';
+import '../../../../core/utils/route_transition_runner.dart';
 import '../../../../core/widgets/app_brand_mark.dart';
 import '../../../../core/widgets/app_empty_state.dart';
 import '../../../../core/widgets/app_error_state.dart';
@@ -17,10 +18,9 @@ import '../../../meeting/data/repositories/meeting_repository.dart';
 import '../../../meeting/data/repositories/moderation_repository.dart';
 import '../../../meeting/presentation/widgets/meeting_qr_sheet.dart';
 import '../../providers/home_provider.dart';
+import '../widgets/account_popup.dart';
 import '../widgets/meeting_list_card.dart';
 import '../widgets/new_meeting_sheet.dart';
-
-enum _AccountMenuAction { settings, signOut }
 
 enum _OngoingMenuAction { showQr, endMeeting }
 
@@ -33,7 +33,10 @@ class HomeScreen extends ConsumerStatefulWidget {
 
 class _HomeScreenState extends ConsumerState<HomeScreen>
     with WidgetsBindingObserver {
-  // region: LIFECYCLE
+  bool _transitionCompleted = false;
+  bool _didScheduleTransitionInit = false;
+  VoidCallback? _cancelTransitionInit;
+
   @override
   void initState() {
     super.initState();
@@ -41,32 +44,44 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (!_didScheduleTransitionInit) {
+      _didScheduleTransitionInit = true;
+      _cancelTransitionInit = runAfterRouteTransition(context, () {
+        if (mounted && !_transitionCompleted) {
+          setState(() {
+            _transitionCompleted = true;
+          });
+        }
+      });
+    }
+  }
+
+  @override
   void dispose() {
+    _cancelTransitionInit?.call();
+    _cancelTransitionInit = null;
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed && mounted) {
+    if (state == AppLifecycleState.resumed &&
+        mounted &&
+        _transitionCompleted &&
+        (ModalRoute.of(context)?.isCurrent ?? false)) {
       ref.invalidate(upcomingMeetingsProvider);
     }
   }
-  // endregion
 
-  // region: ACTIONS
   Future<void> _openLobby(String code) async {
     await context.push(RouteNames.lobbyLocation(code));
-    if (mounted) {
-      ref.invalidate(upcomingMeetingsProvider);
-    }
   }
 
   Future<void> _openJoinWithCode() async {
     await context.pushNamed(RouteNames.join);
-    if (mounted) {
-      ref.invalidate(upcomingMeetingsProvider);
-    }
   }
 
   Future<void> _confirmEndMeeting(OpenMeeting meeting) async {
@@ -134,41 +149,33 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
     );
   }
 
-  Future<void> _handleAccountAction(_AccountMenuAction action) async {
-    switch (action) {
-      case _AccountMenuAction.settings:
-        await context.pushNamed(RouteNames.settings);
-      case _AccountMenuAction.signOut:
-        await ref.read(authControllerProvider.notifier).signOut();
-    }
-  }
-  // endregion
-
-  // region: BUILD
   @override
   Widget build(BuildContext context) {
     final selectedTab = ref.watch(homeTabProvider);
     final user = ref.watch(authControllerProvider).asData?.value;
-    final meetingsAsync = ref.watch(upcomingMeetingsProvider);
-    final colors = context.colors;
+    final meetingsAsync = _transitionCompleted
+        ? ref.watch(upcomingMeetingsProvider)
+        : const AsyncLoading<List<OpenMeeting>>();
     final textStyles = context.textStyles;
     final userEmail = user?.email ?? user?.displayName ?? 'User';
     final displayName = (user?.displayName.trim().isNotEmpty ?? false)
         ? user!.displayName.trim()
         : userEmail;
 
-    ref.listen<AsyncValue<List<OpenMeeting>>>(upcomingMeetingsProvider, (
-      previous,
-      next,
-    ) {
-      if (next.hasError && !next.isLoading) {
-        ScaffoldMessenger.of(context)
-          ..hideCurrentSnackBar()
-          ..showSnackBar(
-            SnackBar(content: Text(ApiException.friendlyMessage(next.error!))),
-          );
-      }
-    });
+    if (_transitionCompleted) {
+      ref.listen<AsyncValue<List<OpenMeeting>>>(upcomingMeetingsProvider, (
+        previous,
+        next,
+      ) {
+        if (next.hasError && !next.isLoading) {
+          ScaffoldMessenger.of(context)
+            ..hideCurrentSnackBar()
+            ..showSnackBar(
+              SnackBar(content: Text(ApiException.friendlyMessage(next.error!))),
+            );
+        }
+      });
+    }
 
     return Scaffold(
       appBar: AppBar(
@@ -191,46 +198,21 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
         actions: [
           Padding(
             padding: const EdgeInsets.only(right: 12),
-            child: PopupMenuButton<_AccountMenuAction>(
-              tooltip: userEmail,
-              onSelected: _handleAccountAction,
-              itemBuilder: (context) => [
-                PopupMenuItem<_AccountMenuAction>(
-                  enabled: false,
-                  child: Text(
-                    userEmail,
-                    style: textStyles.labelMedium.copyWith(
-                      color: colors.onSurfaceVariant,
+            child: Semantics(
+              button: true,
+              label: 'Account',
+              child: Tooltip(
+                message: 'Account',
+                child: InkWell(
+                  customBorder: const CircleBorder(),
+                  onTap: () => AccountPopup.show(context),
+                  child: Padding(
+                    padding: const EdgeInsets.all(4),
+                    child: AppUserAvatar(
+                      nameOrEmail: displayName,
+                      avatarUrl: user?.avatarUrl,
                     ),
                   ),
-                ),
-                const PopupMenuDivider(),
-                const PopupMenuItem<_AccountMenuAction>(
-                  value: _AccountMenuAction.settings,
-                  child: Row(
-                    children: [
-                      Icon(Icons.settings_outlined, size: 18),
-                      SizedBox(width: 10),
-                      Text('Settings'),
-                    ],
-                  ),
-                ),
-                const PopupMenuItem<_AccountMenuAction>(
-                  value: _AccountMenuAction.signOut,
-                  child: Row(
-                    children: [
-                      Icon(Icons.logout_rounded, size: 18),
-                      SizedBox(width: 10),
-                      Text('Sign out'),
-                    ],
-                  ),
-                ),
-              ],
-              child: Padding(
-                padding: const EdgeInsets.all(4),
-                child: AppUserAvatar(
-                  nameOrEmail: displayName,
-                  avatarUrl: user?.avatarUrl,
                 ),
               ),
             ),

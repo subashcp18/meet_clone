@@ -13,6 +13,7 @@ import '../../features/meeting/presentation/lobby/lobby_screen.dart';
 import '../../features/meeting/presentation/scanner/qr_scanner_screen.dart';
 import '../../features/schedule/presentation/screens/schedule_meeting_screen.dart';
 import '../../features/settings/presentation/screens/settings_screen.dart';
+import 'page_transitions.dart';
 import 'route_names.dart';
 
 class _RouterRefreshNotifier extends ChangeNotifier {
@@ -39,7 +40,6 @@ final appRouterProvider = Provider<GoRouter>((ref) {
   return GoRouter(
     initialLocation: RouteNames.splashPath,
     refreshListenable: refreshNotifier,
-    // region: REDIRECT
     redirect: (context, state) {
       final authAsync = ref.read(authControllerProvider);
       final location = state.matchedLocation;
@@ -70,75 +70,62 @@ final appRouterProvider = Provider<GoRouter>((ref) {
 
       return null;
     },
-    // endregion
-    // region: ROUTES
     routes: [
       GoRoute(
         path: RouteNames.splashPath,
         name: RouteNames.splash,
-        builder: (context, state) => const SplashScreen(),
+        pageBuilder: (context, state) => fadePage(state, const SplashScreen()),
       ),
       GoRoute(
         path: RouteNames.loginPath,
         name: RouteNames.login,
-        pageBuilder: (context, state) => CustomTransitionPage<void>(
-          key: state.pageKey,
-          transitionDuration: const Duration(milliseconds: 350),
-          reverseTransitionDuration: const Duration(milliseconds: 250),
-          child: const LoginScreen(),
-          transitionsBuilder: (context, animation, secondaryAnimation, child) {
-            return FadeTransition(
-              opacity: CurvedAnimation(
-                parent: animation,
-                curve: Curves.easeOut,
-              ),
-              child: child,
-            );
-          },
-        ),
+        pageBuilder: (context, state) => fadePage(state, const LoginScreen()),
       ),
       GoRoute(
         path: RouteNames.homePath,
         name: RouteNames.home,
-        builder: (context, state) => const HomeScreen(),
+        pageBuilder: (context, state) => fadePage(state, const HomeScreen()),
       ),
       GoRoute(
         path: RouteNames.joinPath,
         name: RouteNames.join,
-        builder: (context, state) => const JoinWithCodeScreen(),
+        pageBuilder: (context, state) =>
+            cupertinoPage(state, const JoinWithCodeScreen()),
       ),
       GoRoute(
         path: RouteNames.scanQrPath,
         name: RouteNames.scanQr,
-        builder: (context, state) => const QrScannerScreen(),
+        pageBuilder: (context, state) =>
+            cupertinoPage(state, const QrScannerScreen()),
       ),
       GoRoute(
         path: RouteNames.schedulePath,
         name: RouteNames.schedule,
-        builder: (context, state) => const ScheduleMeetingScreen(),
+        pageBuilder: (context, state) =>
+            cupertinoPage(state, const ScheduleMeetingScreen()),
       ),
       GoRoute(
         path: RouteNames.lobbyPath,
         name: RouteNames.lobby,
-        builder: (context, state) {
+        pageBuilder: (context, state) {
           final code = state.pathParameters['code'] ?? '';
-          return LobbyScreen(code: code);
+          return cupertinoPage(state, LobbyScreen(code: code));
         },
       ),
       GoRoute(
         path: RouteNames.meetingPath,
         name: RouteNames.meeting,
-        builder: (context, state) {
+        pageBuilder: (context, state) {
           final code = state.pathParameters['code'] ?? '';
-          return InCallScreen(code: code);
+          return fadePage(state, InCallScreen(code: code));
         },
       ),
       GoRoute(
         path: RouteNames.settingsPath,
         name: RouteNames.settings,
-        builder: (context, state) => const SettingsScreen(),
+        pageBuilder: (context, state) =>
+            cupertinoPage(state, const SettingsScreen()),
       ),
     ],
-    // endregion
   );
 });

@@ -632,6 +632,11 @@ class MeetingSessionNotifier extends _$MeetingSessionNotifier {
     });
   }
 
+  void resetForSignOut() {
+    _closeSubscriptions();
+    _resetSessionState();
+  }
+
   void _resetSessionState() {
     final defaults = ref.read(settingsProvider);
     state = MeetingSessionState(

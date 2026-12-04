@@ -2,9 +2,11 @@ import 'dart:async';
 
 import 'package:audioplayers/audioplayers.dart';
 import 'package:dio/dio.dart';
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:go_router/go_router.dart';
 import 'package:google_sign_in/google_sign_in.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
@@ -26,6 +28,7 @@ import 'package:meet_clone/features/auth/presentation/screens/login_screen.dart'
 import 'package:meet_clone/features/auth/providers/auth_provider.dart';
 import 'package:meet_clone/features/home/presentation/screens/home_screen.dart';
 import 'package:meet_clone/features/home/presentation/screens/join_with_code_screen.dart';
+import 'package:meet_clone/features/home/providers/home_provider.dart';
 import 'package:meet_clone/features/meeting/data/models/meeting.dart';
 import 'package:meet_clone/features/meeting/data/models/meeting_participant.dart';
 import 'package:meet_clone/features/meeting/data/models/meeting_preview.dart';
@@ -270,27 +273,24 @@ void main() {
       expect(find.text('Product Design Sync'), findsOneWidget);
 
       await tester.tap(find.byTooltip('Settings'));
-      await tester.pump(const Duration(milliseconds: 400));
       await tester.pump();
+      await tester.pump(const Duration(milliseconds: 600));
       expect(find.text('Alex Morgan'), findsOneWidget);
       expect(find.text('alex.morgan@gmail.com'), findsOneWidget);
 
       await tester.tap(find.widgetWithText(OutlinedButton, 'Sign out'));
       await tester.pump();
-      await tester.pump(const Duration(milliseconds: 200));
+      await tester.pump(const Duration(milliseconds: 300));
       await tester.tap(find.widgetWithText(ElevatedButton, 'Sign out'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 200));
-      await tester.pump(const Duration(milliseconds: 450));
+      await tester.pump(const Duration(milliseconds: 400));
 
       expect(container.read(authControllerProvider).value, isNull);
       expect(find.text('Continue with Google'), findsOneWidget);
 
       await tester.tap(find.text('Continue with Google'));
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 250));
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 250));
+      await tester.pumpAndSettle();
 
       expect(find.text('Product Design Sync'), findsOneWidget);
 
@@ -311,8 +311,7 @@ void main() {
           child: const MeetCloneApp(),
         ),
       );
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 300));
+      await tester.pumpAndSettle();
 
       expect(find.text('Product Design Sync'), findsOneWidget);
     },
@@ -995,12 +994,193 @@ void main() {
     await tester.pump(const Duration(milliseconds: 100));
     container.dispose();
   });
+
+  test('Themes configure CupertinoPageTransitionsBuilder for every platform', () {
+    for (final theme in [AppTheme.lightTheme, AppTheme.darkTheme]) {
+      for (final platform in TargetPlatform.values) {
+        expect(
+          theme.pageTransitionsTheme.builders[platform],
+          isA<CupertinoPageTransitionsBuilder>(),
+        );
+      }
+    }
+  });
+
+  testWidgets(
+    'AccountPopup opens from Home avatar, handles Settings/pop without Home refetch, handles Sign out failure & reset',
+    (WidgetTester tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final prefs = await SharedPreferences.getInstance();
+      final countingRepo = _CountingMeetingRepository();
+      final authRepo = _FakeAuthRepository();
+      authRepo.nextResult = const Success(
+        Profile(
+          id: 'u-google',
+          displayName: 'Alex Morgan',
+          email: 'alex.morgan@gmail.com',
+        ),
+      );
+      addTearDown(authRepo.dispose);
+
+      final container = ProviderContainer(
+        overrides: [
+          sharedPreferencesProvider.overrideWithValue(prefs),
+          authRepositoryProvider.overrideWithValue(authRepo),
+          meetingRepositoryProvider.overrideWithValue(countingRepo),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: const MeetCloneApp(),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+
+      await tester.tap(find.text('Continue with Google'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+      await tester.pump();
+
+      expect(countingRepo.listOpenMeetingsCalls, 1);
+
+      final rootNav = tester.state<NavigatorState>(find.byType(Navigator).first);
+      expect(
+        rootNav.widget.pages.last,
+        isA<CustomTransitionPage<dynamic>>().having(
+          (p) => p.transitionDuration,
+          'transitionDuration',
+          const Duration(milliseconds: 250),
+        ),
+      );
+
+      await tester.tap(find.text('Join with a code'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 600));
+      expect(find.text('Join with a code'), findsWidgets);
+      expect(rootNav.widget.pages.last, isA<CupertinoPage<dynamic>>());
+
+      rootNav.pop();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 600));
+      expect(countingRepo.listOpenMeetingsCalls, 1);
+
+      container.read(meetingSessionProvider.notifier).state =
+          const MeetingSessionState(meetingId: 'm-prev', code: 'abc-defg-hij');
+
+      await tester.tap(find.byTooltip('Account'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+
+      expect(find.text('Hi, Alex!'), findsOneWidget);
+      expect(find.text('Alex Morgan'), findsOneWidget);
+      expect(find.text('alex.morgan@gmail.com'), findsOneWidget);
+
+      await tester.tap(find.text('Settings'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 600));
+      expect(find.text('Audio & Video Defaults'), findsOneWidget);
+      expect(rootNav.widget.pages.last, isA<CupertinoPage<dynamic>>());
+
+      tester.state<NavigatorState>(find.byType(Navigator).first).pop();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 600));
+      expect(countingRepo.listOpenMeetingsCalls, 1);
+
+      await tester.tap(find.byTooltip('Account'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+
+      authRepo.signOutResult = const Failure(NetworkException());
+      await tester.tap(find.text('Sign out'));
+      await tester.pump();
+      await tester.pump();
+
+      expect(find.text('Hi, Alex!'), findsOneWidget);
+      expect(find.text(NetworkException.defaultMessage), findsOneWidget);
+
+      authRepo.signOutResult = const Success(null);
+      await tester.tap(find.text('Sign out'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+
+      expect(find.text('Hi, Alex!'), findsNothing);
+      expect(find.text('Continue with Google'), findsOneWidget);
+      expect(container.read(meetingSessionProvider).meetingId, isEmpty);
+      expect(
+        container.read(upcomingMeetingsProvider).asData?.value ?? const [],
+        isEmpty,
+      );
+    },
+  );
+
+  testWidgets('InCallScreen PopScope intercepts back and opens host leave/end dialog', (
+    WidgetTester tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+
+    final container = ProviderContainer(
+      overrides: [sharedPreferencesProvider.overrideWithValue(prefs)],
+    );
+
+    container.read(meetingSessionProvider.notifier).state =
+        const MeetingSessionState(
+          meetingId: 'm-1',
+          code: 'abc-defg-hij',
+          title: 'Design Review',
+          isHost: true,
+          participants: [
+            MeetingParticipant(
+              meetingId: 'm-1',
+              userId: 'u-host',
+              status: 'admitted',
+              displayName: 'Host',
+              isHost: true,
+              isSelf: true,
+            ),
+          ],
+        );
+
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: const MaterialApp(home: InCallScreen(code: 'abc-defg-hij')),
+      ),
+    );
+    await tester.pump();
+
+    await Navigator.of(tester.element(find.byType(Scaffold))).maybePop();
+    await tester.pumpAndSettle();
+
+    expect(find.text('End this meeting?'), findsOneWidget);
+    await tester.tap(find.text('Just leave'));
+    await tester.pump();
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(milliseconds: 100));
+    container.dispose();
+  });
+}
+
+class _CountingMeetingRepository extends _EmptyMeetingRepository {
+  int listOpenMeetingsCalls = 0;
+
+  @override
+  Future<Result<List<OpenMeeting>>> listOpenMeetings() async {
+    listOpenMeetingsCalls++;
+    return const Success(<OpenMeeting>[]);
+  }
 }
 
 class _FakeAuthRepository implements AuthRepository {
   final StreamController<Profile?> _controller =
       StreamController<Profile?>.broadcast();
   Result<Profile?> nextResult = const Success(null);
+  Result<void> signOutResult = const Success(null);
   Profile? _current;
 
   @override
@@ -1025,9 +1205,14 @@ class _FakeAuthRepository implements AuthRepository {
 
   @override
   Future<Result<void>> signOut() async {
-    _current = null;
-    _controller.add(null);
-    return const Success(null);
+    return signOutResult.when(
+      success: (_) {
+        _current = null;
+        _controller.add(null);
+        return const Success(null);
+      },
+      failure: Failure.new,
+    );
   }
 
   @override
