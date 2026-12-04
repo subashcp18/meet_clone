@@ -8,6 +8,7 @@ import '../../features/auth/presentation/screens/splash_screen.dart';
 import '../../features/auth/providers/auth_provider.dart';
 import '../../features/home/presentation/screens/home_screen.dart';
 import '../../features/home/presentation/screens/join_with_code_screen.dart';
+import '../../features/meeting/data/models/meeting_preview.dart';
 import '../../features/meeting/presentation/in_call/in_call_screen.dart';
 import '../../features/meeting/presentation/lobby/lobby_screen.dart';
 import '../../features/meeting/presentation/scanner/qr_scanner_screen.dart';
@@ -111,7 +112,13 @@ final appRouterProvider = Provider<GoRouter>((ref) {
         name: RouteNames.lobby,
         pageBuilder: (context, state) {
           final code = state.pathParameters['code'] ?? '';
-          return cupertinoPage(state, LobbyScreen(code: code));
+          final initialPreview = state.extra is MeetingPreview
+              ? state.extra as MeetingPreview
+              : null;
+          return cupertinoPage(
+            state,
+            LobbyScreen(code: code, initialPreview: initialPreview),
+          );
         },
       ),
       GoRoute(

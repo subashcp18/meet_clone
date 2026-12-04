@@ -148,6 +148,8 @@ class _ScheduleMeetingScreenState extends ConsumerState<ScheduleMeetingScreen> {
     final scheduleState = ref.watch(scheduleControllerProvider);
     final colors = context.colors;
     final textStyles = context.textStyles;
+    final use24Hour = MediaQuery.alwaysUse24HourFormatOf(context);
+    final locale = Localizations.maybeLocaleOf(context)?.toLanguageTag();
     final combinedStart = DateTime(
       _selectedDate.year,
       _selectedDate.month,
@@ -203,7 +205,10 @@ class _ScheduleMeetingScreenState extends ConsumerState<ScheduleMeetingScreen> {
                             leading: const Icon(Icons.calendar_today_outlined),
                             title: const Text('Date'),
                             trailing: Text(
-                              Formatters.formatFullDate(combinedStart),
+                              Formatters.formatFullDate(
+                                combinedStart,
+                                locale: locale,
+                              ),
                               style: textStyles.labelLarge.copyWith(
                                 color: colors.primary,
                               ),
@@ -215,7 +220,11 @@ class _ScheduleMeetingScreenState extends ConsumerState<ScheduleMeetingScreen> {
                             leading: const Icon(Icons.access_time_rounded),
                             title: const Text('Start time'),
                             trailing: Text(
-                              Formatters.formatTime(combinedStart),
+                              Formatters.formatTime(
+                                combinedStart,
+                                use24Hour: use24Hour,
+                                locale: locale,
+                              ),
                               style: textStyles.labelLarge.copyWith(
                                 color: colors.primary,
                               ),

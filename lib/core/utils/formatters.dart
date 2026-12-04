@@ -1,47 +1,58 @@
+import 'package:intl/intl.dart';
+
+import '../../features/meeting/data/models/open_meeting.dart';
+
 abstract final class Formatters {
-  static const List<String> _months = [
-    'Jan',
-    'Feb',
-    'Mar',
-    'Apr',
-    'May',
-    'Jun',
-    'Jul',
-    'Aug',
-    'Sep',
-    'Oct',
-    'Nov',
-    'Dec',
-  ];
-
-  static const List<String> _weekdays = [
-    'Mon',
-    'Tue',
-    'Wed',
-    'Thu',
-    'Fri',
-    'Sat',
-    'Sun',
-  ];
-
-  static String formatTime(DateTime dateTime) {
-    final hour24 = dateTime.hour;
-    final period = hour24 >= 12 ? 'PM' : 'AM';
-    final hour12 = hour24 % 12 == 0 ? 12 : hour24 % 12;
-    final minute = dateTime.minute.toString().padLeft(2, '0');
-    return '$hour12:$minute $period';
+  static String _formatWithPattern(
+    DateTime localDateTime,
+    String? locale,
+    DateFormat Function(String? safeLocale) builder,
+  ) {
+    try {
+      return builder(locale).format(localDateTime);
+    } catch (_) {
+      try {
+        return builder(null).format(localDateTime);
+      } catch (_) {
+        final hour24 = localDateTime.hour.toString().padLeft(2, '0');
+        final minute = localDateTime.minute.toString().padLeft(2, '0');
+        return '$hour24:$minute';
+      }
+    }
   }
 
-  static String formatFullDate(DateTime dateTime) {
-    final weekday = _weekdays[dateTime.weekday - 1];
-    final month = _months[dateTime.month - 1];
-    return '$weekday, $month ${dateTime.day}, ${dateTime.year}';
+  static String formatTime(
+    DateTime dateTime, {
+    bool use24Hour = false,
+    String? locale,
+  }) {
+    final local = dateTime.toLocal();
+    return _formatWithPattern(
+      local,
+      locale,
+      (safeLocale) =>
+          use24Hour ? DateFormat.Hm(safeLocale) : DateFormat.jm(safeLocale),
+    );
   }
 
-  static String formatDateLabel(DateTime dateTime) {
-    final now = DateTime.now();
-    final today = DateTime(now.year, now.month, now.day);
-    final target = DateTime(dateTime.year, dateTime.month, dateTime.day);
+  static String formatFullDate(DateTime dateTime, {String? locale}) {
+    final local = dateTime.toLocal();
+    return _formatWithPattern(
+      local,
+      locale,
+      (safeLocale) => DateFormat.yMMMEd(safeLocale),
+    );
+  }
+
+  static String formatDateLabel(
+    DateTime dateTime, {
+    DateTime? now,
+    String? locale,
+  }) {
+    final local = dateTime.toLocal();
+    final reference = (now ?? DateTime.now()).toLocal();
+    final today = DateTime(reference.year, reference.month, reference.day);
+    final target = DateTime(local.year, local.month, local.day);
     final diffDays = target.difference(today).inDays;
 
     if (diffDays == 0) {
@@ -50,14 +61,59 @@ abstract final class Formatters {
     if (diffDays == 1) {
       return 'Tomorrow';
     }
-    final month = _months[dateTime.month - 1];
-    return '$month ${dateTime.day}';
+    return _formatWithPattern(
+      local,
+      locale,
+      (safeLocale) => DateFormat.MMMd(safeLocale),
+    );
   }
 
-  static String formatMeetingWindow(DateTime start, int durationMinutes) {
-    final end = start.add(Duration(minutes: durationMinutes));
-    final dateLabel = formatDateLabel(start);
-    return '$dateLabel, ${formatTime(start)} - ${formatTime(end)}';
+  static String formatMeetingWindow(
+    DateTime start,
+    int durationMinutes, {
+    bool use24Hour = false,
+    String? locale,
+    DateTime? now,
+  }) {
+    final localStart = start.toLocal();
+    final localEnd = localStart.add(Duration(minutes: durationMinutes));
+    final dateLabel = formatDateLabel(localStart, now: now, locale: locale);
+    final startText = formatTime(localStart, use24Hour: use24Hour, locale: locale);
+    final endText = formatTime(localEnd, use24Hour: use24Hour, locale: locale);
+    return '$dateLabel, $startText - $endText';
+  }
+
+  static String formatOpenMeetingTime(
+    OpenMeeting meeting, {
+    required bool use24Hour,
+    String? locale,
+    DateTime? now,
+  }) {
+    final localStart = meeting.startTime.toLocal();
+    final reference = (now ?? DateTime.now()).toLocal();
+    final timeText = formatTime(localStart, use24Hour: use24Hour, locale: locale);
+    final isToday = localStart.year == reference.year &&
+        localStart.month == reference.month &&
+        localStart.day == reference.day;
+
+    if (meeting.isLive || meeting.isInstant) {
+      if (isToday) {
+        return 'Started $timeText';
+      }
+      final dateLabel = formatDateLabel(
+        localStart,
+        now: reference,
+        locale: locale,
+      );
+      return 'Started $dateLabel, $timeText';
+    }
+
+    final dateLabel = formatDateLabel(
+      localStart,
+      now: reference,
+      locale: locale,
+    );
+    return '$dateLabel, $timeText';
   }
 
   static String formatDuration(Duration duration) {

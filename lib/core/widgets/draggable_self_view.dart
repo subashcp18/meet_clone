@@ -2,6 +2,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
+import '../utils/date_time_utils.dart';
 import '../utils/extensions.dart';
 
 enum SelfViewCorner { topLeft, topRight, bottomLeft, bottomRight }
@@ -102,11 +103,17 @@ class _DraggableSelfViewState extends State<DraggableSelfView> {
   // region: BUILD
   @override
   Widget build(BuildContext context) {
-    final size = _effectiveSize;
+    final dpr = MediaQuery.devicePixelRatioOf(context);
+    final rawSize = _effectiveSize;
+    final size = Size(
+      snapLogicalToPhysicalPixels(rawSize.width, dpr),
+      snapLogicalToPhysicalPixels(rawSize.height, dpr),
+    );
     final snappedOffset = _offsetForCorner(widget.corner, size);
     final currentOffset = _isDragging && _dragOffset != null
         ? _clampOffset(_dragOffset!, size)
         : snappedOffset;
+    final colors = context.colors;
     final colorScheme = context.colorScheme;
 
     return AnimatedPositioned(
@@ -154,6 +161,7 @@ class _DraggableSelfViewState extends State<DraggableSelfView> {
         },
         child: Container(
           decoration: BoxDecoration(
+            color: colors.callBackground,
             borderRadius: BorderRadius.circular(16),
             boxShadow: [
               BoxShadow(
@@ -163,7 +171,7 @@ class _DraggableSelfViewState extends State<DraggableSelfView> {
               ),
             ],
           ),
-          clipBehavior: Clip.antiAlias,
+          clipBehavior: Clip.hardEdge,
           child: widget.child,
         ),
       ),

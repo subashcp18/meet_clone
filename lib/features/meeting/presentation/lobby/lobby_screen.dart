@@ -10,6 +10,7 @@ import 'package:permission_handler/permission_handler.dart';
 import '../../../../core/network/api_exception.dart';
 import '../../../../core/network/supabase_provider.dart';
 import '../../../../core/router/route_names.dart';
+import '../../../../core/utils/date_time_utils.dart';
 import '../../../../core/utils/extensions.dart';
 import '../../../../core/utils/route_transition_runner.dart';
 import '../../../../core/widgets/app_error_banner.dart';
@@ -27,9 +28,11 @@ class LobbyScreen extends ConsumerStatefulWidget {
   const LobbyScreen({
     super.key,
     required this.code,
+    this.initialPreview,
   });
 
   final String code;
+  final MeetingPreview? initialPreview;
 
   @override
   ConsumerState<LobbyScreen> createState() => _LobbyScreenState();
@@ -41,6 +44,7 @@ class _LobbyScreenState extends ConsumerState<LobbyScreen> {
   bool _isJoiningAsHost = false;
   bool _hostCancelled = false;
   String? _inlineError;
+  MeetingPreview? _cachedPreview;
 
   LocalVideoTrack? _previewTrack;
   bool _isCreatingPreview = false;
@@ -50,6 +54,12 @@ class _LobbyScreenState extends ConsumerState<LobbyScreen> {
   bool _transitionCompleted = false;
   bool _didScheduleTransitionInit = false;
   VoidCallback? _cancelTransitionInit;
+
+  @override
+  void initState() {
+    super.initState();
+    _cachedPreview = widget.initialPreview;
+  }
 
   @override
   void didChangeDependencies() {
@@ -64,7 +74,10 @@ class _LobbyScreenState extends ConsumerState<LobbyScreen> {
           _transitionCompleted = true;
         });
         ref.read(meetingSessionProvider.notifier).clearJoinError();
-        ref.invalidate(meetingPreviewProvider(widget.code));
+        if (widget.initialPreview == null ||
+            widget.initialPreview!.previewParticipants.isEmpty) {
+          ref.invalidate(meetingPreviewProvider(widget.code));
+        }
         unawaited(_initPermissionsAndPreview());
       });
     }
@@ -74,7 +87,7 @@ class _LobbyScreenState extends ConsumerState<LobbyScreen> {
   void dispose() {
     _cancelTransitionInit?.call();
     _cancelTransitionInit = null;
-    unawaited(_releasePreviewTrack());
+    unawaited(_releasePreviewTrack(notify: false));
     super.dispose();
   }
   // endregion
@@ -170,10 +183,10 @@ class _LobbyScreenState extends ConsumerState<LobbyScreen> {
     }
   }
 
-  Future<void> _releasePreviewTrack() async {
+  Future<void> _releasePreviewTrack({bool notify = true}) async {
     final track = _previewTrack;
     _previewTrack = null;
-    if (mounted) {
+    if (notify && mounted) {
       setState(() {});
     }
     if (track != null) {
@@ -365,10 +378,42 @@ class _LobbyScreenState extends ConsumerState<LobbyScreen> {
   // region: BUILD
   @override
   Widget build(BuildContext context) {
-    final session = ref.watch(meetingSessionProvider);
-    final previewAsync = _transitionCompleted
+    final isMicOn = ref.watch(
+      meetingSessionProvider.select((s) => s.isMicOn),
+    );
+    final isCameraOn = ref.watch(
+      meetingSessionProvider.select((s) => s.isCameraOn),
+    );
+    final isFrontCamera = ref.watch(
+      meetingSessionProvider.select((s) => s.isFrontCamera),
+    );
+    final audioOutput = ref.watch(
+      meetingSessionProvider.select((s) => s.audioOutput),
+    );
+    final sessionMeetingId = ref.watch(
+      meetingSessionProvider.select((s) => s.meetingId),
+    );
+
+    if (_transitionCompleted) {
+      ref.listen<AsyncValue<MeetingPreview>>(
+        meetingPreviewProvider(widget.code),
+        (_, next) {
+          final loaded = next.asData?.value;
+          if (loaded != null && mounted) {
+            _cachedPreview = loaded;
+          }
+        },
+      );
+    }
+
+    final watchedPreviewAsync = _transitionCompleted
         ? ref.watch(meetingPreviewProvider(widget.code))
-        : const AsyncLoading<MeetingPreview>();
+        : (_cachedPreview != null
+              ? AsyncData(_cachedPreview!)
+              : const AsyncLoading<MeetingPreview>());
+    final previewAsync = watchedPreviewAsync.isLoading && _cachedPreview != null
+        ? AsyncData(_cachedPreview!)
+        : watchedPreviewAsync;
     final authUser = ref.watch(authControllerProvider).asData?.value;
     final authEmail = authUser?.email ?? authUser?.displayName ?? 'You';
     final useMock = ref.watch(useMockApiProvider);
@@ -376,9 +421,9 @@ class _LobbyScreenState extends ConsumerState<LobbyScreen> {
     final colorScheme = context.colorScheme;
     final textStyles = context.textStyles;
 
-    if (_isWaitingInLobby && session.meetingId.isNotEmpty) {
+    if (_isWaitingInLobby && sessionMeetingId.isNotEmpty) {
       ref.listen<AsyncValue<MeetingParticipant?>>(
-        myParticipantRowProvider(session.meetingId),
+        myParticipantRowProvider(sessionMeetingId),
         (_, next) {
           final row = next.asData?.value;
           if (!_isWaitingInLobby || row == null) {
@@ -386,7 +431,7 @@ class _LobbyScreenState extends ConsumerState<LobbyScreen> {
           }
           if (row.isAdmitted) {
             setState(() => _isWaitingInLobby = false);
-            _enterAdmittedCall(session.meetingId);
+            _enterAdmittedCall(sessionMeetingId);
           } else if (row.isDenied) {
             setState(() {
               _isWaitingInLobby = false;
@@ -397,7 +442,7 @@ class _LobbyScreenState extends ConsumerState<LobbyScreen> {
       );
 
       ref.listen<AsyncValue<Meeting?>>(
-        meetingStatusProvider(session.meetingId),
+        meetingStatusProvider(sessionMeetingId),
         (_, next) {
           final liveMeeting = next.asData?.value;
           if (_isWaitingInLobby && liveMeeting != null && liveMeeting.isEnded) {
@@ -410,7 +455,7 @@ class _LobbyScreenState extends ConsumerState<LobbyScreen> {
       );
     }
 
-    final preview = previewAsync.asData?.value;
+    final preview = previewAsync.asData?.value ?? _cachedPreview;
     final meetingTitle = preview?.title ?? 'Meeting';
     final isHost =
         preview != null && authUser != null && preview.hostId == authUser.id;
@@ -473,7 +518,7 @@ class _LobbyScreenState extends ConsumerState<LobbyScreen> {
           actions: [
             IconButton(
               onPressed: _toggleCameraFacing,
-              tooltip: session.isFrontCamera
+              tooltip: isFrontCamera
                   ? 'Switch to rear camera'
                   : 'Switch to front camera',
               icon: const Icon(Icons.cameraswitch_outlined),
@@ -538,9 +583,9 @@ class _LobbyScreenState extends ConsumerState<LobbyScreen> {
                           _CameraPreviewCard(
                             userEmail: authEmail,
                             userAvatarUrl: authUser?.avatarUrl,
-                            isMicOn: session.isMicOn,
-                            isCameraOn: session.isCameraOn,
-                            isFrontCamera: session.isFrontCamera,
+                            isMicOn: isMicOn,
+                            isCameraOn: isCameraOn,
+                            isFrontCamera: isFrontCamera,
                             previewTrack: useMock ? null : _previewTrack,
                             overlayText: _isJoiningAsHost
                                 ? 'Joining the meeting...'
@@ -563,8 +608,8 @@ class _LobbyScreenState extends ConsumerState<LobbyScreen> {
                           ],
                           const SizedBox(height: 16),
                           _DeviceSettingsStrip(
-                            audioOutput: session.audioOutput,
-                            isFrontCamera: session.isFrontCamera,
+                            audioOutput: audioOutput,
+                            isFrontCamera: isFrontCamera,
                             onTapAudio: _showDeviceSettingsSheet,
                             onTapCameraSwitch: _toggleCameraFacing,
                           ),
@@ -702,75 +747,99 @@ class _CameraPreviewCard extends StatelessWidget {
     final colorScheme = context.colorScheme;
     final textStyles = context.textStyles;
     final showLiveVideo = isCameraOn && previewTrack != null;
+    final dpr = MediaQuery.devicePixelRatioOf(context);
+    final previewContent = showLiveVideo
+        ? LayoutBuilder(
+            key: const ValueKey<String>('preview'),
+            builder: (context, constraints) {
+              final snappedW = snapLogicalToPhysicalPixels(
+                constraints.maxWidth,
+                dpr,
+              );
+              final snappedH = snapLogicalToPhysicalPixels(
+                constraints.maxHeight,
+                dpr,
+              );
+              if (snappedW <= 0 || snappedH <= 0) {
+                return const SizedBox.shrink();
+              }
+              return ColoredBox(
+                color: colors.callBackground,
+                child: Center(
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(24),
+                    clipBehavior: Clip.hardEdge,
+                    child: RepaintBoundary(
+                      child: SizedBox(
+                        width: snappedW,
+                        height: snappedH,
+                        child: VideoTrackRenderer(
+                          previewTrack!,
+                          fit: VideoViewFit.cover,
+                          mirrorMode: isFrontCamera
+                              ? VideoViewMirrorMode.mirror
+                              : VideoViewMirrorMode.off,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              );
+            },
+          )
+        : Center(
+            key: ValueKey<String>(
+              'placeholder_${isCameraOn ? 'on' : 'off'}_$isFrontCamera',
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                AppUserAvatar(
+                  nameOrEmail: userEmail,
+                  avatarUrl: userAvatarUrl,
+                  radius: 44,
+                  backgroundColor: isCameraOn
+                      ? colors.primary
+                      : colorScheme.surfaceContainer,
+                  foregroundColor: isCameraOn
+                      ? Colors.white
+                      : colors.onSurfaceVariant,
+                ),
+                const SizedBox(height: 14),
+                Text(
+                  isCameraOn
+                      ? 'Camera preview (${isFrontCamera ? 'Front' : 'Rear'})'
+                      : 'Camera is off',
+                  style: textStyles.bodyMedium.copyWith(
+                    color: isCameraOn ? Colors.white : colors.onSurfaceVariant,
+                  ),
+                ),
+              ],
+            ),
+          );
 
     return AspectRatio(
       aspectRatio: 3 / 4,
       child: Container(
-        clipBehavior: Clip.antiAlias,
+        clipBehavior: showLiveVideo ? Clip.hardEdge : Clip.antiAlias,
         decoration: BoxDecoration(
           color: isCameraOn
-              ? colors.tileSurface
+              ? colors.callBackground
               : colorScheme.surfaceContainerHigh,
           borderRadius: BorderRadius.circular(24),
-          border: Border.all(color: colors.outline.withValues(alpha: 0.4)),
+          border: showLiveVideo
+              ? null
+              : Border.all(color: colors.outline.withValues(alpha: 0.4)),
         ),
         child: Stack(
           fit: StackFit.expand,
           children: [
-            if (showLiveVideo)
-              LayoutBuilder(
-                builder: (context, constraints) {
-                  if (!constraints.hasBoundedWidth ||
-                      !constraints.hasBoundedHeight ||
-                      constraints.maxWidth <= 0 ||
-                      constraints.maxHeight <= 0) {
-                    return const SizedBox.shrink();
-                  }
-                  return RepaintBoundary(
-                    child: SizedBox(
-                      width: constraints.maxWidth,
-                      height: constraints.maxHeight,
-                      child: VideoTrackRenderer(
-                        previewTrack!,
-                        fit: VideoViewFit.cover,
-                        mirrorMode: isFrontCamera
-                            ? VideoViewMirrorMode.mirror
-                            : VideoViewMirrorMode.off,
-                      ),
-                    ),
-                  );
-                },
-              )
-            else
-              Center(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    AppUserAvatar(
-                      nameOrEmail: userEmail,
-                      avatarUrl: userAvatarUrl,
-                      radius: 44,
-                      backgroundColor: isCameraOn
-                          ? colors.primary
-                          : colorScheme.surfaceContainer,
-                      foregroundColor: isCameraOn
-                          ? colorScheme.onPrimary
-                          : colors.onSurfaceVariant,
-                    ),
-                    const SizedBox(height: 14),
-                    Text(
-                      isCameraOn
-                          ? 'Camera preview (${isFrontCamera ? 'Front' : 'Rear'})'
-                          : 'Camera is off',
-                      style: textStyles.bodyMedium.copyWith(
-                        color: isCameraOn
-                            ? colorScheme.onPrimary
-                            : colors.onSurfaceVariant,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
+            AnimatedSwitcher(
+              duration: const Duration(milliseconds: 220),
+              switchInCurve: Curves.easeOut,
+              switchOutCurve: Curves.easeIn,
+              child: previewContent,
+            ),
             if (overlayText != null)
               Positioned.fill(
                 child: Container(
@@ -779,14 +848,12 @@ class _CameraPreviewCard extends StatelessWidget {
                   child: Column(
                     mainAxisAlignment: MainAxisAlignment.center,
                     children: [
-                      CircularProgressIndicator(
-                        color: colorScheme.onPrimary,
-                      ),
+                      const CircularProgressIndicator(color: Colors.white),
                       const SizedBox(height: 16),
                       Text(
                         overlayText!,
                         style: textStyles.bodyMedium.copyWith(
-                          color: colorScheme.onPrimary,
+                          color: Colors.white,
                         ),
                         textAlign: TextAlign.center,
                       ),

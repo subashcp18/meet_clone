@@ -8,6 +8,7 @@ import '../../../../core/utils/extensions.dart';
 import '../../../../core/widgets/app_error_banner.dart';
 import '../../../../core/widgets/app_sheet_action_tile.dart';
 import '../../../meeting/data/models/meeting.dart';
+import '../../../meeting/data/models/meeting_preview.dart';
 import '../../../meeting/data/repositories/meeting_repository.dart';
 import '../../../meeting/presentation/widgets/meeting_qr_sheet.dart';
 import '../../providers/home_provider.dart';
@@ -90,7 +91,10 @@ class _NewMeetingSheetState extends ConsumerState<NewMeetingSheet> {
         ref.invalidate(upcomingMeetingsProvider);
         final router = GoRouter.of(context);
         Navigator.of(context).pop();
-        router.push(RouteNames.lobbyLocation(meeting.code));
+        router.push(
+          RouteNames.lobbyLocation(meeting.code),
+          extra: _toPreview(meeting),
+        );
       },
       failure: (exception) {
         setState(() {
@@ -123,10 +127,27 @@ class _NewMeetingSheetState extends ConsumerState<NewMeetingSheet> {
       );
   }
 
-  void _joinGeneratedMeeting(String code) {
+  MeetingPreview _toPreview(Meeting meeting) {
+    return MeetingPreview(
+      id: meeting.id,
+      code: meeting.code,
+      title: meeting.title,
+      status: meeting.status,
+      hostId: meeting.hostId,
+      hostName: meeting.hostName.isNotEmpty ? meeting.hostName : 'Host',
+      isInstant: meeting.isInstant,
+      scheduledAt: meeting.scheduledAt,
+      createdAt: meeting.createdAt,
+    );
+  }
+
+  void _joinGeneratedMeeting(Meeting meeting) {
     final router = GoRouter.of(context);
     Navigator.of(context).pop();
-    router.push(RouteNames.lobbyLocation(code));
+    router.push(
+      RouteNames.lobbyLocation(meeting.code),
+      extra: _toPreview(meeting),
+    );
   }
   // endregion
 
@@ -154,7 +175,7 @@ class _NewMeetingSheetState extends ConsumerState<NewMeetingSheet> {
                   code: generated.code,
                   title: generated.title,
                 ),
-                onJoin: () => _joinGeneratedMeeting(generated.code),
+                onJoin: () => _joinGeneratedMeeting(generated),
                 onBack: () => setState(() => _generatedMeeting = null),
               )
             else ...[

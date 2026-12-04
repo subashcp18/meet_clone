@@ -1,5 +1,7 @@
 import 'package:freezed_annotation/freezed_annotation.dart';
 
+import '../../../../core/utils/date_time_utils.dart';
+
 part 'open_meeting.freezed.dart';
 part 'open_meeting.g.dart';
 
@@ -13,9 +15,9 @@ abstract class OpenMeeting with _$OpenMeeting {
     required String title,
     required String status,
     @Default(false) bool isInstant,
-    DateTime? scheduledAt,
-    DateTime? createdAt,
-    DateTime? lastActivityAt,
+    @NullableLocalDateTimeConverter() DateTime? scheduledAt,
+    @NullableLocalDateTimeConverter() DateTime? createdAt,
+    @NullableLocalDateTimeConverter() DateTime? lastActivityAt,
     required String hostId,
     @Default('Host') String hostName,
     @Default(false) bool hostInCall,

@@ -19,6 +19,8 @@ class MeetingListCard extends StatelessWidget {
     final colors = context.colors;
     final colorScheme = context.colorScheme;
     final textStyles = context.textStyles;
+    final use24Hour = MediaQuery.alwaysUse24HourFormatOf(context);
+    final locale = Localizations.maybeLocaleOf(context)?.toLanguageTag();
 
     return Card(
       child: InkWell(
@@ -83,9 +85,10 @@ class MeetingListCard extends StatelessWidget {
                     ),
                     const SizedBox(height: 4),
                     Text(
-                      Formatters.formatMeetingWindow(
-                        meeting.startTime,
-                        meeting.durationMinutes,
+                      Formatters.formatOpenMeetingTime(
+                        meeting,
+                        use24Hour: use24Hour,
+                        locale: locale,
                       ),
                       style: textStyles.bodySmall,
                     ),

@@ -11,6 +11,7 @@ import 'package:wakelock_plus/wakelock_plus.dart';
 import '../../../../core/router/route_names.dart';
 import '../../../../core/services/sound_service.dart';
 import '../../../../core/theme/app_theme.dart';
+import '../../../../core/utils/date_time_utils.dart';
 import '../../../../core/utils/extensions.dart';
 import '../../../../core/utils/formatters.dart';
 import '../../../../core/utils/route_transition_runner.dart';
@@ -26,6 +27,7 @@ import '../../../auth/providers/auth_provider.dart';
 import '../../data/models/meeting.dart';
 import '../../data/models/meeting_participant.dart';
 import '../../providers/in_call_ui_provider.dart';
+import '../../providers/meeting_chat_provider.dart';
 import '../../providers/meeting_session_provider.dart';
 import '../../providers/room_provider.dart';
 import '../chat/in_call_chat_sheet.dart';
@@ -91,10 +93,15 @@ class _InCallScreenState extends ConsumerState<InCallScreen>
         if (!mounted || _didExitCall) {
           return;
         }
-        final initialAudio = ref.read(meetingSessionProvider).audioOutput;
+        final initialSession = ref.read(meetingSessionProvider);
+        if (initialSession.meetingId.isNotEmpty) {
+          ref
+              .read(meetingChatControllerProvider.notifier)
+              .ensureSubscribed(initialSession.meetingId);
+        }
         unawaited(
           _soundService?.preload(
-            isSpeakerOn: initialAudio == AudioOutputDevice.speaker,
+            isSpeakerOn: initialSession.audioOutput == AudioOutputDevice.speaker,
           ),
         );
         _heartbeatTimer ??= Timer.periodic(const Duration(seconds: 30), (_) {
@@ -577,17 +584,6 @@ class _InCallScreenState extends ConsumerState<InCallScreen>
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     AppSheetActionTile(
-                      icon: Icons.chat_bubble_outline_rounded,
-                      title: 'In-call messages',
-                      subtitle: 'Chat with everyone in the meeting',
-                      onTap: () {
-                        Navigator.of(sheetContext).pop();
-                        _openModalKeepControls(
-                          () => InCallChatSheet.show(context, code: widget.code),
-                        );
-                      },
-                    ),
-                    AppSheetActionTile(
                       icon: Icons.people_outline_rounded,
                       title: 'Participants (${session.participants.length})',
                       subtitle: waitingCount > 0
@@ -748,6 +744,9 @@ class _InCallScreenState extends ConsumerState<InCallScreen>
     ref.listen<String>(
       meetingSessionProvider.select((s) => s.meetingId),
       (_, nextId) {
+        if (nextId.isNotEmpty) {
+          ref.read(meetingChatControllerProvider.notifier).ensureSubscribed(nextId);
+        }
         if (nextId.isNotEmpty && _connectedRoomMeetingId != nextId) {
           _hasMutedByHostBaseline = false;
           _lastSeenMutedByHostAt = null;
@@ -927,6 +926,9 @@ class _InCallScreenState extends ConsumerState<InCallScreen>
               : session.waitingRequests)
         : const <MeetingParticipant>[];
     final waitingCount = waitingRequests.length;
+    final unreadChatCount = ref.watch(
+      meetingChatControllerProvider.select((s) => s.unreadCount),
+    );
 
     final meetingTitle = session.title.isNotEmpty
         ? session.title
@@ -1053,30 +1055,6 @@ class _InCallScreenState extends ConsumerState<InCallScreen>
                           foregroundColor: colorScheme.onSecondary,
                         ),
                       ),
-                    )
-                  else if (session.isPresenting)
-                    Positioned(
-                      top: safePadding.top +
-                          (controlsVisible && !isLandscape
-                              ? _portraitTopBarHeight + 4
-                              : 12),
-                      left: safePadding.left + 16,
-                      right: safePadding.right +
-                          (controlsVisible && isLandscape
-                              ? _landscapeRightRailWidth + 12
-                              : 16),
-                      child: Center(
-                        child: AppStatusPill(
-                          icon: Icons.present_to_all_rounded,
-                          label: 'You are presenting to everyone',
-                          backgroundColor: colorScheme.primaryContainer,
-                          foregroundColor: colorScheme.onPrimaryContainer,
-                          actionLabel: 'Stop',
-                          onAction: () => ref
-                              .read(meetingSessionProvider.notifier)
-                              .togglePresenting(),
-                        ),
-                      ),
                     ),
                   if (waitingRequests.isNotEmpty)
                     _WaitingRequestsBanner(
@@ -1144,14 +1122,14 @@ class _InCallScreenState extends ConsumerState<InCallScreen>
                       curve: _animCurve,
                       isMicOn: session.isMicOn,
                       isCameraOn: session.isCameraOn,
-                      isPresenting: session.isPresenting,
+                      unreadChatCount: unreadChatCount,
                       isHandRaised: session.isHandRaised,
                       waitingBadgeCount: waitingCount,
                       onToggleMic: _toggleMic,
                       onToggleCamera: _toggleCamera,
-                      onTogglePresenting: () => ref
-                          .read(meetingSessionProvider.notifier)
-                          .togglePresenting(),
+                      onOpenChat: () => _openModalKeepControls(
+                        () => InCallChatSheet.show(context, code: widget.code),
+                      ),
                       onToggleHandRaised: _toggleHandRaised,
                       onMore: () => _showMoreOptionsSheet(session),
                       onEndCall: () => _handleEndCallPressed(session),
@@ -1183,14 +1161,14 @@ class _InCallScreenState extends ConsumerState<InCallScreen>
                       curve: _animCurve,
                       isMicOn: session.isMicOn,
                       isCameraOn: session.isCameraOn,
-                      isPresenting: session.isPresenting,
+                      unreadChatCount: unreadChatCount,
                       isHandRaised: session.isHandRaised,
                       waitingBadgeCount: waitingCount,
                       onToggleMic: _toggleMic,
                       onToggleCamera: _toggleCamera,
-                      onTogglePresenting: () => ref
-                          .read(meetingSessionProvider.notifier)
-                          .togglePresenting(),
+                      onOpenChat: () => _openModalKeepControls(
+                        () => InCallChatSheet.show(context, code: widget.code),
+                      ),
                       onToggleHandRaised: _toggleHandRaised,
                       onMore: () => _showMoreOptionsSheet(session),
                       onEndCall: () => _handleEndCallPressed(session),
@@ -1457,12 +1435,12 @@ class _PortraitBottomBarOverlay extends StatelessWidget {
     required this.curve,
     required this.isMicOn,
     required this.isCameraOn,
-    required this.isPresenting,
+    required this.unreadChatCount,
     required this.isHandRaised,
     required this.waitingBadgeCount,
     required this.onToggleMic,
     required this.onToggleCamera,
-    required this.onTogglePresenting,
+    required this.onOpenChat,
     required this.onToggleHandRaised,
     required this.onMore,
     required this.onEndCall,
@@ -1473,12 +1451,12 @@ class _PortraitBottomBarOverlay extends StatelessWidget {
   final Curve curve;
   final bool isMicOn;
   final bool isCameraOn;
-  final bool isPresenting;
+  final int unreadChatCount;
   final bool isHandRaised;
   final int waitingBadgeCount;
   final VoidCallback onToggleMic;
   final VoidCallback onToggleCamera;
-  final VoidCallback onTogglePresenting;
+  final VoidCallback onOpenChat;
   final VoidCallback onToggleHandRaised;
   final VoidCallback onMore;
   final VoidCallback onEndCall;
@@ -1533,12 +1511,12 @@ class _PortraitBottomBarOverlay extends StatelessWidget {
                           context: context,
                           isMicOn: isMicOn,
                           isCameraOn: isCameraOn,
-                          isPresenting: isPresenting,
+                          unreadChatCount: unreadChatCount,
                           isHandRaised: isHandRaised,
                           waitingBadgeCount: waitingBadgeCount,
                           onToggleMic: onToggleMic,
                           onToggleCamera: onToggleCamera,
-                          onTogglePresenting: onTogglePresenting,
+                          onOpenChat: onOpenChat,
                           onToggleHandRaised: onToggleHandRaised,
                           onMore: onMore,
                           buttonSize: 44,
@@ -1650,12 +1628,12 @@ class _LandscapeRightControlRail extends StatelessWidget {
     required this.curve,
     required this.isMicOn,
     required this.isCameraOn,
-    required this.isPresenting,
+    required this.unreadChatCount,
     required this.isHandRaised,
     required this.waitingBadgeCount,
     required this.onToggleMic,
     required this.onToggleCamera,
-    required this.onTogglePresenting,
+    required this.onOpenChat,
     required this.onToggleHandRaised,
     required this.onMore,
     required this.onEndCall,
@@ -1666,12 +1644,12 @@ class _LandscapeRightControlRail extends StatelessWidget {
   final Curve curve;
   final bool isMicOn;
   final bool isCameraOn;
-  final bool isPresenting;
+  final int unreadChatCount;
   final bool isHandRaised;
   final int waitingBadgeCount;
   final VoidCallback onToggleMic;
   final VoidCallback onToggleCamera;
-  final VoidCallback onTogglePresenting;
+  final VoidCallback onOpenChat;
   final VoidCallback onToggleHandRaised;
   final VoidCallback onMore;
   final VoidCallback onEndCall;
@@ -1731,12 +1709,12 @@ class _LandscapeRightControlRail extends StatelessWidget {
                               context: context,
                               isMicOn: isMicOn,
                               isCameraOn: isCameraOn,
-                              isPresenting: isPresenting,
+                              unreadChatCount: unreadChatCount,
                               isHandRaised: isHandRaised,
                               waitingBadgeCount: waitingBadgeCount,
                               onToggleMic: onToggleMic,
                               onToggleCamera: onToggleCamera,
-                              onTogglePresenting: onTogglePresenting,
+                              onOpenChat: onOpenChat,
                               onToggleHandRaised: onToggleHandRaised,
                               onMore: onMore,
                               buttonSize: 38,
@@ -1768,12 +1746,12 @@ List<Widget> _buildControlButtons({
   required BuildContext context,
   required bool isMicOn,
   required bool isCameraOn,
-  required bool isPresenting,
+  required int unreadChatCount,
   required bool isHandRaised,
   required int waitingBadgeCount,
   required VoidCallback onToggleMic,
   required VoidCallback onToggleCamera,
-  required VoidCallback onTogglePresenting,
+  required VoidCallback onOpenChat,
   required VoidCallback onToggleHandRaised,
   required VoidCallback onMore,
   required double buttonSize,
@@ -1800,16 +1778,18 @@ List<Widget> _buildControlButtons({
       onPressed: onToggleCamera,
       size: buttonSize,
     ),
-    MediaToggleButton(
-      isActive: !isPresenting,
-      activeIcon: Icons.present_to_all_rounded,
-      inactiveIcon: Icons.stop_screen_share_rounded,
-      tooltip: isPresenting ? 'Stop presenting' : 'Present screen',
-      activeBackgroundColor: colors.tileSurface,
-      inactiveBackgroundColor: colors.primary,
-      inactiveForegroundColor: colorScheme.onPrimary,
-      onPressed: onTogglePresenting,
-      size: buttonSize,
+    Badge(
+      isLabelVisible: unreadChatCount > 0,
+      label: Text(unreadChatCount > 9 ? '9+' : '$unreadChatCount'),
+      child: MediaToggleButton(
+        isActive: true,
+        activeIcon: Icons.chat_bubble_outline_rounded,
+        inactiveIcon: Icons.chat_bubble_outline_rounded,
+        tooltip: 'In-call messages',
+        activeBackgroundColor: colors.tileSurface,
+        onPressed: onOpenChat,
+        size: buttonSize,
+      ),
     ),
     MediaToggleButton(
       isActive: !isHandRaised,
@@ -1927,15 +1907,34 @@ class _CallStage extends StatelessWidget {
 
     if (pinnedParticipant != null) {
       final trackInfo = tracksByIdentity[pinnedParticipant!.userId];
-      return ParticipantVideoTile(
-        participant: pinnedParticipant!,
-        videoTrack: trackInfo?.videoTrack,
-        isSpeaking: activeSpeakerIds.contains(pinnedParticipant!.userId),
-        isPinned: true,
-        showMenuButton: showTileMenu,
-        onTogglePin: () => onTogglePin(pinnedParticipant!.userId),
-        onMenuOpened: onTileMenuOpened,
-        onMenuClosed: onTileMenuClosed,
+      final dpr = MediaQuery.devicePixelRatioOf(context);
+      return LayoutBuilder(
+        builder: (context, constraints) {
+          final snappedW = snapLogicalToPhysicalPixels(
+            constraints.maxWidth,
+            dpr,
+          );
+          final snappedH = snapLogicalToPhysicalPixels(
+            constraints.maxHeight,
+            dpr,
+          );
+          return Center(
+            child: SizedBox(
+              width: snappedW > 0 ? snappedW : constraints.maxWidth,
+              height: snappedH > 0 ? snappedH : constraints.maxHeight,
+              child: ParticipantVideoTile(
+                participant: pinnedParticipant!,
+                videoTrack: trackInfo?.videoTrack,
+                isSpeaking: activeSpeakerIds.contains(pinnedParticipant!.userId),
+                isPinned: true,
+                showMenuButton: showTileMenu,
+                onTogglePin: () => onTogglePin(pinnedParticipant!.userId),
+                onMenuOpened: onTileMenuOpened,
+                onMenuClosed: onTileMenuClosed,
+              ),
+            ),
+          );
+        },
       );
     }
 
@@ -1999,76 +1998,147 @@ class _ParticipantGrid extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final count = participants.length;
-    if (count == 1) {
-      return _buildTile(participants.first);
-    }
+    final dpr = MediaQuery.devicePixelRatioOf(context);
+    final gap = snapLogicalToPhysicalPixels(8, dpr);
 
-    if (count == 2) {
-      if (isLandscape) {
-        return Row(
-          children: [
-            Expanded(child: _buildTile(participants[0])),
-            const SizedBox(width: 8),
-            Expanded(child: _buildTile(participants[1])),
-          ],
-        );
-      }
-      return Column(
-        children: [
-          Expanded(child: _buildTile(participants[0])),
-          const SizedBox(height: 8),
-          Expanded(child: _buildTile(participants[1])),
-        ],
-      );
-    }
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final totalW = snapLogicalToPhysicalPixels(constraints.maxWidth, dpr);
+        final totalH = snapLogicalToPhysicalPixels(constraints.maxHeight, dpr);
+        final count = participants.length;
 
-    if (count <= 4) {
-      return Column(
-        children: [
-          Expanded(
-            child: Row(
-              children: [
-                Expanded(
-                  child: _buildTile(participants[0], isCompact: isLandscape),
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: _buildTile(participants[1], isCompact: isLandscape),
-                ),
-              ],
+        if (count == 1) {
+          return Center(
+            child: SizedBox(
+              width: totalW > 0 ? totalW : constraints.maxWidth,
+              height: totalH > 0 ? totalH : constraints.maxHeight,
+              child: _buildTile(participants.first),
             ),
-          ),
-          const SizedBox(height: 8),
-          Expanded(
-            child: Row(
-              children: [
-                Expanded(
-                  child: _buildTile(participants[2], isCompact: isLandscape),
-                ),
-                if (count == 4) ...[
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: _buildTile(participants[3], isCompact: isLandscape),
+          );
+        }
+
+        if (count == 2) {
+          if (isLandscape) {
+            final tileW = snapLogicalToPhysicalPixels((totalW - gap) / 2, dpr);
+            return Center(
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  SizedBox(
+                    width: tileW,
+                    height: totalH,
+                    child: _buildTile(participants[0]),
+                  ),
+                  SizedBox(width: gap),
+                  SizedBox(
+                    width: tileW,
+                    height: totalH,
+                    child: _buildTile(participants[1]),
                   ),
                 ],
+              ),
+            );
+          }
+          final tileH = snapLogicalToPhysicalPixels((totalH - gap) / 2, dpr);
+          return Center(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                SizedBox(
+                  width: totalW,
+                  height: tileH,
+                  child: _buildTile(participants[0]),
+                ),
+                SizedBox(height: gap),
+                SizedBox(
+                  width: totalW,
+                  height: tileH,
+                  child: _buildTile(participants[1]),
+                ),
               ],
             ),
-          ),
-        ],
-      );
-    }
+          );
+        }
 
-    return GridView.builder(
-      itemCount: participants.length,
-      gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-        crossAxisCount: isLandscape ? 3 : 2,
-        crossAxisSpacing: 8,
-        mainAxisSpacing: 8,
-        childAspectRatio: isLandscape ? 16 / 9 : 0.78,
-      ),
-      itemBuilder: (context, index) {
-        return _buildTile(participants[index], isCompact: isLandscape);
+        if (count <= 4) {
+          final tileW = snapLogicalToPhysicalPixels((totalW - gap) / 2, dpr);
+          final tileH = snapLogicalToPhysicalPixels((totalH - gap) / 2, dpr);
+          return Center(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    SizedBox(
+                      width: tileW,
+                      height: tileH,
+                      child: _buildTile(participants[0], isCompact: isLandscape),
+                    ),
+                    SizedBox(width: gap),
+                    SizedBox(
+                      width: tileW,
+                      height: tileH,
+                      child: _buildTile(participants[1], isCompact: isLandscape),
+                    ),
+                  ],
+                ),
+                SizedBox(height: gap),
+                if (count == 3)
+                  SizedBox(
+                    width: totalW,
+                    height: tileH,
+                    child: _buildTile(participants[2], isCompact: isLandscape),
+                  )
+                else
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      SizedBox(
+                        width: tileW,
+                        height: tileH,
+                        child: _buildTile(
+                          participants[2],
+                          isCompact: isLandscape,
+                        ),
+                      ),
+                      SizedBox(width: gap),
+                      SizedBox(
+                        width: tileW,
+                        height: tileH,
+                        child: _buildTile(
+                          participants[3],
+                          isCompact: isLandscape,
+                        ),
+                      ),
+                    ],
+                  ),
+              ],
+            ),
+          );
+        }
+
+        final crossAxisCount = isLandscape ? 3 : 2;
+        final aspectRatio = isLandscape ? 16 / 9 : 0.78;
+        final tileW = snapLogicalToPhysicalPixels(
+          (totalW - gap * (crossAxisCount - 1)) / crossAxisCount,
+          dpr,
+        );
+        final tileH = snapLogicalToPhysicalPixels(tileW / aspectRatio, dpr);
+
+        return GridView.builder(
+          itemCount: participants.length,
+          gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+            crossAxisCount: crossAxisCount,
+            crossAxisSpacing: gap,
+            mainAxisSpacing: gap,
+            mainAxisExtent: tileH > 0 ? tileH : null,
+            childAspectRatio: aspectRatio,
+          ),
+          itemBuilder: (context, index) {
+            return _buildTile(participants[index], isCompact: isLandscape);
+          },
+        );
       },
     );
   }

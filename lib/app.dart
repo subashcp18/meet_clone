@@ -34,7 +34,8 @@ class MeetCloneApp extends ConsumerWidget {
     ref.invalidate(waitingRequestsProvider);
     ref.invalidate(myParticipantRowProvider);
     ref.invalidate(meetingStatusProvider);
-    ref.invalidate(meetingChatProvider);
+    ref.read(meetingChatControllerProvider.notifier).reset();
+    ref.invalidate(meetingChatControllerProvider);
     ref.invalidate(pinnedParticipantControllerProvider);
     ref.invalidate(selfViewPositionControllerProvider);
     ref.invalidate(inCallUiControllerProvider);

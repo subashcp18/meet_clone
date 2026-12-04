@@ -6,11 +6,9 @@ import '../../../../core/theme/app_theme.dart';
 import '../../../../core/utils/extensions.dart';
 import '../../../../core/utils/formatters.dart';
 import '../../../../core/widgets/app_empty_state.dart';
-import '../../../../core/widgets/app_error_banner.dart';
 import '../../../../core/widgets/app_error_state.dart';
 import '../../../../core/widgets/app_loading_indicator.dart';
 import '../../data/models/chat_message.dart';
-import '../../data/repositories/chat_repository.dart';
 import '../../providers/meeting_chat_provider.dart';
 import '../../providers/meeting_session_provider.dart';
 
@@ -26,6 +24,9 @@ class InCallChatSheet extends ConsumerStatefulWidget {
     BuildContext context, {
     required String code,
   }) {
+    final container = ProviderScope.containerOf(context, listen: false);
+    final controller = container.read(meetingChatControllerProvider.notifier);
+    controller.setSheetOpen(true);
     return showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
@@ -33,7 +34,11 @@ class InCallChatSheet extends ConsumerStatefulWidget {
         data: AppTheme.callTheme,
         child: InCallChatSheet(code: code),
       ),
-    );
+    ).whenComplete(() {
+      try {
+        controller.setSheetOpen(false);
+      } catch (_) {}
+    });
   }
 
   @override
@@ -41,16 +46,21 @@ class InCallChatSheet extends ConsumerStatefulWidget {
 }
 
 class _InCallChatSheetState extends ConsumerState<InCallChatSheet> {
-  // region: CONTROLLERS & STATE
   final TextEditingController _messageController = TextEditingController();
   ScrollController? _listController;
-  bool _isSending = false;
-  String? _sendError;
 
   @override
   void initState() {
     super.initState();
     _messageController.addListener(_onTextChanged);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) {
+        return;
+      }
+      ref.read(meetingChatControllerProvider.notifier)
+        ..ensureSubscribed(_meetingTargetId)
+        ..setSheetOpen(true);
+    });
   }
 
   @override
@@ -60,75 +70,108 @@ class _InCallChatSheetState extends ConsumerState<InCallChatSheet> {
       ..dispose();
     super.dispose();
   }
-  // endregion
 
-  // region: ACTIONS
   String get _meetingTargetId {
     final sessionId = ref.read(meetingSessionProvider).meetingId;
     return sessionId.isNotEmpty ? sessionId : widget.code;
   }
 
   void _onTextChanged() {
-    setState(() {
-      if (_sendError != null) {
-        _sendError = null;
+    setState(() {});
+  }
+
+  void _send() {
+    final text = _messageController.text.trim();
+    if (text.isEmpty) {
+      return;
+    }
+
+    _messageController.clear();
+    final sentId = ref
+        .read(meetingChatControllerProvider.notifier)
+        .sendMessage(text, fallbackMeetingId: _meetingTargetId);
+    if (sentId == null) {
+      return;
+    }
+
+    _scrollToBottom();
+  }
+
+  void _scrollToBottom() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) {
+        return;
+      }
+      final controller = _listController;
+      if (controller != null && controller.hasClients) {
+        controller.animateTo(
+          controller.position.maxScrollExtent,
+          duration: const Duration(milliseconds: 220),
+          curve: Curves.easeOutCubic,
+        );
       }
     });
   }
 
-  Future<void> _send() async {
-    final text = _messageController.text.trim();
-    if (text.isEmpty || _isSending) {
-      return;
-    }
-
-    setState(() {
-      _isSending = true;
-      _sendError = null;
-    });
-
-    final result = await ref
-        .read(chatRepositoryProvider)
-        .send(_meetingTargetId, text);
-
-    if (!mounted) {
-      return;
-    }
-
-    final error = result.when(
-      success: (_) => null,
-      failure: (exception) => exception.message,
+  Future<void> _showFailedActions(ChatMessage message) async {
+    final action = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) => Theme(
+        data: AppTheme.callTheme,
+        child: AlertDialog(
+          title: const Text('Message not sent'),
+          content: const Text(
+            'Do you want to retry sending this message or delete it?',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop('delete'),
+              child: Text(
+                'Delete',
+                style: TextStyle(color: dialogContext.colorScheme.error),
+              ),
+            ),
+            ElevatedButton(
+              onPressed: () => Navigator.of(dialogContext).pop('retry'),
+              child: const Text('Retry'),
+            ),
+          ],
+        ),
+      ),
     );
-
-    setState(() {
-      _isSending = false;
-      _sendError = error;
-    });
-
-    if (error == null) {
-      _messageController.clear();
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        final controller = _listController;
-        if (controller != null && controller.hasClients) {
-          controller.jumpTo(controller.position.maxScrollExtent);
-        }
-      });
+    if (!mounted || action == null) {
+      return;
+    }
+    final notifier = ref.read(meetingChatControllerProvider.notifier);
+    if (action == 'retry') {
+      notifier.retryMessage(message.id);
+      _scrollToBottom();
+    } else if (action == 'delete') {
+      notifier.deleteFailedMessage(message.id);
     }
   }
-  // endregion
 
-  // region: BUILD
   @override
   Widget build(BuildContext context) {
     final sessionId = ref.watch(
       meetingSessionProvider.select((s) => s.meetingId),
     );
     final targetId = sessionId.isNotEmpty ? sessionId : widget.code;
-    final chatAsync = ref.watch(meetingChatProvider(targetId));
+    final chatState = ref.watch(meetingChatControllerProvider);
     final colors = context.colors;
     final textStyles = context.textStyles;
     final bottomInset = MediaQuery.viewInsetsOf(context).bottom;
-    final canSend = _messageController.text.trim().isNotEmpty && !_isSending;
+    final canSend = _messageController.text.trim().isNotEmpty;
+
+    if (chatState.meetingId != targetId && targetId.isNotEmpty) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          ref
+              .read(meetingChatControllerProvider.notifier)
+              .ensureSubscribed(targetId);
+        }
+      });
+    }
 
     return Padding(
       padding: EdgeInsets.only(bottom: bottomInset),
@@ -172,42 +215,8 @@ class _InCallChatSheetState extends ConsumerState<InCallChatSheet> {
                   ),
                 ),
                 Expanded(
-                  child: chatAsync.when(
-                    loading: () => const AppLoadingIndicator(
-                      message: 'Loading messages...',
-                    ),
-                    error: (error, _) {
-                      return AppErrorState(
-                        message: ApiException.friendlyMessage(error),
-                        onRetry: () =>
-                            ref.invalidate(meetingChatProvider(targetId)),
-                      );
-                    },
-                    data: (messages) {
-                      if (messages.isEmpty) {
-                        return const AppEmptyState(
-                          icon: Icons.chat_bubble_outline_rounded,
-                          title: 'No messages yet',
-                          subtitle: 'Send a message to everyone in the call.',
-                        );
-                      }
-                      return ListView.separated(
-                        controller: scrollController,
-                        padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
-                        itemCount: messages.length,
-                        separatorBuilder: (_, _) => const SizedBox(height: 10),
-                        itemBuilder: (context, index) {
-                          return _ChatBubble(message: messages[index]);
-                        },
-                      );
-                    },
-                  ),
+                  child: _buildBody(chatState, scrollController),
                 ),
-                if (_sendError != null)
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-                    child: AppErrorBanner(message: _sendError!),
-                  ),
                 Padding(
                   padding: const EdgeInsets.fromLTRB(16, 6, 12, 16),
                   child: Row(
@@ -215,7 +224,6 @@ class _InCallChatSheetState extends ConsumerState<InCallChatSheet> {
                       Expanded(
                         child: TextField(
                           controller: _messageController,
-                          enabled: !_isSending,
                           textInputAction: TextInputAction.send,
                           onSubmitted: (_) => _send(),
                           decoration: const InputDecoration(
@@ -227,16 +235,7 @@ class _InCallChatSheetState extends ConsumerState<InCallChatSheet> {
                       IconButton.filled(
                         onPressed: canSend ? _send : null,
                         tooltip: 'Send',
-                        icon: _isSending
-                            ? SizedBox(
-                                width: 18,
-                                height: 18,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 2,
-                                  color: context.colorScheme.onPrimary,
-                                ),
-                              )
-                            : const Icon(Icons.send_rounded),
+                        icon: const Icon(Icons.send_rounded),
                       ),
                     ],
                   ),
@@ -248,20 +247,66 @@ class _InCallChatSheetState extends ConsumerState<InCallChatSheet> {
       ),
     );
   }
-  // endregion
+
+  Widget _buildBody(
+    MeetingChatState chatState,
+    ScrollController scrollController,
+  ) {
+    if (chatState.isLoading && chatState.messages.isEmpty) {
+      return const AppLoadingIndicator(message: 'Loading messages...');
+    }
+    if (chatState.error != null && chatState.messages.isEmpty) {
+      return AppErrorState(
+        message: ApiException.friendlyMessage(chatState.error!),
+        onRetry: () =>
+            ref.read(meetingChatControllerProvider.notifier).retryLoad(),
+      );
+    }
+    if (chatState.messages.isEmpty) {
+      return const AppEmptyState(
+        icon: Icons.chat_bubble_outline_rounded,
+        title: 'No messages yet',
+        subtitle: 'Send a message to everyone in the call.',
+      );
+    }
+    return ListView.separated(
+      controller: scrollController,
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+      itemCount: chatState.messages.length,
+      separatorBuilder: (_, _) => const SizedBox(height: 10),
+      itemBuilder: (context, index) {
+        final message = chatState.messages[index];
+        return _ChatBubble(
+          key: ValueKey<String>(message.id),
+          message: message,
+          onTapFailed: message.deliveryStatus == ChatDeliveryStatus.failed
+              ? () => _showFailedActions(message)
+              : null,
+        );
+      },
+    );
+  }
 }
 
 class _ChatBubble extends StatelessWidget {
-  const _ChatBubble({required this.message});
+  const _ChatBubble({
+    super.key,
+    required this.message,
+    this.onTapFailed,
+  });
 
   final ChatMessage message;
+  final VoidCallback? onTapFailed;
 
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
     final colorScheme = context.colorScheme;
     final textStyles = context.textStyles;
+    final use24Hour = MediaQuery.alwaysUse24HourFormatOf(context);
+    final locale = Localizations.maybeLocaleOf(context)?.toLanguageTag();
     final isSelf = message.isSelf;
+    final isFailed = message.deliveryStatus == ChatDeliveryStatus.failed;
 
     final bubbleColor = isSelf
         ? colorScheme.primaryContainer
@@ -269,53 +314,125 @@ class _ChatBubble extends StatelessWidget {
     final textColor = isSelf
         ? colorScheme.onPrimaryContainer
         : colors.onSurface;
+    final metaColor = textColor.withValues(alpha: 0.72);
+    final timeText = Formatters.formatTime(
+      message.createdAt,
+      use24Hour: use24Hour,
+      locale: locale,
+    );
+
+    final borderRadius = BorderRadius.only(
+      topLeft: const Radius.circular(16),
+      topRight: const Radius.circular(16),
+      bottomLeft: Radius.circular(isSelf ? 16 : 4),
+      bottomRight: Radius.circular(isSelf ? 4 : 16),
+    );
+
+    final bubble = Container(
+      padding: const EdgeInsets.fromLTRB(14, 10, 12, 8),
+      decoration: BoxDecoration(
+        color: bubbleColor,
+        borderRadius: borderRadius,
+        border: isFailed
+            ? Border.all(color: colorScheme.error.withValues(alpha: 0.85))
+            : null,
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            message.displaySender,
+            style: textStyles.labelMedium.copyWith(
+              color: textColor,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+          const SizedBox(height: 4),
+          Text(
+            message.body,
+            style: textStyles.bodyMedium.copyWith(color: textColor),
+          ),
+          const SizedBox(height: 6),
+          Align(
+            alignment: Alignment.centerRight,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  timeText,
+                  style: textStyles.caption.copyWith(color: metaColor),
+                ),
+                if (isSelf) ...[
+                  const SizedBox(width: 4),
+                  _DeliveryStatusIcon(
+                    messageId: message.id,
+                    status: message.deliveryStatus,
+                    metaColor: metaColor,
+                    errorColor: colorScheme.error,
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
 
     return Align(
       alignment: isSelf ? Alignment.centerRight : Alignment.centerLeft,
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 300),
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-          decoration: BoxDecoration(
-            color: bubbleColor,
-            borderRadius: BorderRadius.only(
-              topLeft: const Radius.circular(16),
-              topRight: const Radius.circular(16),
-              bottomLeft: Radius.circular(isSelf ? 16 : 4),
-              bottomRight: Radius.circular(isSelf ? 4 : 16),
-            ),
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    message.displaySender,
-                    style: textStyles.labelMedium.copyWith(
-                      color: textColor,
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  Text(
-                    Formatters.formatTime(message.createdAt),
-                    style: textStyles.caption.copyWith(
-                      color: textColor.withValues(alpha: 0.75),
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 4),
-              Text(
-                message.body,
-                style: textStyles.bodyMedium.copyWith(color: textColor),
-              ),
-            ],
-          ),
-        ),
+        child: onTapFailed != null
+            ? Material(
+                color: Colors.transparent,
+                borderRadius: borderRadius,
+                clipBehavior: Clip.antiAlias,
+                child: InkWell(
+                  onTap: onTapFailed,
+                  borderRadius: borderRadius,
+                  child: bubble,
+                ),
+              )
+            : bubble,
       ),
     );
+  }
+}
+
+class _DeliveryStatusIcon extends StatelessWidget {
+  const _DeliveryStatusIcon({
+    required this.messageId,
+    required this.status,
+    required this.metaColor,
+    required this.errorColor,
+  });
+
+  final String messageId;
+  final ChatDeliveryStatus status;
+  final Color metaColor;
+  final Color errorColor;
+
+  @override
+  Widget build(BuildContext context) {
+    return switch (status) {
+      ChatDeliveryStatus.sending => Icon(
+        Icons.access_time_rounded,
+        key: ValueKey<String>('chat_status_sending_$messageId'),
+        size: 13,
+        color: metaColor,
+      ),
+      ChatDeliveryStatus.sent => Icon(
+        Icons.check_rounded,
+        key: ValueKey<String>('chat_status_sent_$messageId'),
+        size: 13,
+        color: metaColor,
+      ),
+      ChatDeliveryStatus.failed => Icon(
+        Icons.error_outline_rounded,
+        key: ValueKey<String>('chat_status_failed_$messageId'),
+        size: 14,
+        color: errorColor,
+      ),
+    };
   }
 }

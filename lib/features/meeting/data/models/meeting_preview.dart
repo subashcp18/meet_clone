@@ -1,5 +1,7 @@
 import 'package:freezed_annotation/freezed_annotation.dart';
 
+import '../../../../core/utils/date_time_utils.dart';
+
 part 'meeting_preview.freezed.dart';
 part 'meeting_preview.g.dart';
 
@@ -27,8 +29,8 @@ abstract class MeetingPreview with _$MeetingPreview {
     @Default('Host') String hostName,
     @Default(false) bool hostInCall,
     @Default(false) bool isInstant,
-    DateTime? scheduledAt,
-    DateTime? createdAt,
+    @NullableLocalDateTimeConverter() DateTime? scheduledAt,
+    @NullableLocalDateTimeConverter() DateTime? createdAt,
     @Default(<MeetingPreviewParticipant>[])
     List<MeetingPreviewParticipant> previewParticipants,
   }) = _MeetingPreview;

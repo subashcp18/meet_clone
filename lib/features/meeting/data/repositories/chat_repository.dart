@@ -15,7 +15,11 @@ part 'chat_repository.g.dart';
 abstract interface class ChatRepository {
   Stream<List<ChatMessage>> watchMessages(String meetingId);
 
-  Future<Result<ChatMessage>> send(String meetingId, String body);
+  Future<Result<ChatMessage>> send(
+    String meetingId,
+    String body, {
+    String? id,
+  });
 }
 
 class MockChatRepository implements ChatRepository {
@@ -60,11 +64,18 @@ class MockChatRepository implements ChatRepository {
   }
 
   @override
-  Future<Result<ChatMessage>> send(String meetingId, String body) async {
+  Future<Result<ChatMessage>> send(
+    String meetingId,
+    String body, {
+    String? id,
+  }) async {
     await Future<void>.delayed(const Duration(milliseconds: 80));
     final now = DateTime.now();
+    final messageId = (id != null && id.isNotEmpty)
+        ? id
+        : 'c-${now.microsecondsSinceEpoch}';
     final message = ChatMessage(
-      id: 'c-${now.microsecondsSinceEpoch}',
+      id: messageId,
       meetingId: meetingId,
       userId: 'u-mock',
       senderName: 'You',
@@ -72,9 +83,15 @@ class MockChatRepository implements ChatRepository {
       createdAt: now,
       isSelf: true,
     );
-    final updated = [..._ensureMessages(meetingId), message];
-    _store[meetingId] = updated;
-    _controllerFor(meetingId).add(List<ChatMessage>.unmodifiable(updated));
+    final current = List<ChatMessage>.from(_ensureMessages(meetingId));
+    final existingIdx = current.indexWhere((m) => m.id == messageId);
+    if (existingIdx >= 0) {
+      current[existingIdx] = message;
+    } else {
+      current.add(message);
+    }
+    _store[meetingId] = current;
+    _controllerFor(meetingId).add(List<ChatMessage>.unmodifiable(current));
     return Success(message);
   }
 
@@ -133,19 +150,25 @@ class SupabaseChatRepository extends BaseRepository implements ChatRepository {
   }
 
   @override
-  Future<Result<ChatMessage>> send(String meetingId, String body) {
+  Future<Result<ChatMessage>> send(
+    String meetingId,
+    String body, {
+    String? id,
+  }) {
     return guard(() async {
       final uid = _client.auth.currentUser?.id;
       if (uid == null) {
         throw const UnauthorizedException();
       }
+      final payload = <String, dynamic>{
+        if (id != null && id.isNotEmpty) 'id': id,
+        'meeting_id': meetingId,
+        'user_id': uid,
+        'body': body.trim(),
+      };
       final row = await _client
           .from('chat_messages')
-          .insert({
-            'meeting_id': meetingId,
-            'user_id': uid,
-            'body': body.trim(),
-          })
+          .insert(payload)
           .select()
           .single();
 

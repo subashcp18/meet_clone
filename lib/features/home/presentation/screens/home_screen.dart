@@ -6,13 +6,14 @@ import '../../../../core/constants/app_constants.dart';
 import '../../../../core/network/api_exception.dart';
 import '../../../../core/router/route_names.dart';
 import '../../../../core/utils/extensions.dart';
+import '../../../../core/utils/formatters.dart';
 import '../../../../core/utils/route_transition_runner.dart';
-import '../../../../core/widgets/app_brand_mark.dart';
 import '../../../../core/widgets/app_empty_state.dart';
 import '../../../../core/widgets/app_error_state.dart';
 import '../../../../core/widgets/app_loading_indicator.dart';
 import '../../../../core/widgets/app_user_avatar.dart';
 import '../../../auth/providers/auth_provider.dart';
+import '../../../meeting/data/models/meeting_preview.dart';
 import '../../../meeting/data/models/open_meeting.dart';
 import '../../../meeting/data/repositories/meeting_repository.dart';
 import '../../../meeting/data/repositories/moderation_repository.dart';
@@ -79,8 +80,23 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
     }
   }
 
-  Future<void> _openLobby(String code) async {
-    await context.push(RouteNames.lobbyLocation(code));
+  Future<void> _openLobby(OpenMeeting meeting) async {
+    final preview = MeetingPreview(
+      id: meeting.id,
+      code: meeting.code,
+      title: meeting.title,
+      status: meeting.status,
+      hostId: meeting.hostId,
+      hostName: meeting.hostName,
+      hostInCall: meeting.hostInCall,
+      isInstant: meeting.isInstant,
+      scheduledAt: meeting.scheduledAt,
+      createdAt: meeting.createdAt,
+    );
+    await context.push(
+      RouteNames.lobbyLocation(meeting.code),
+      extra: preview,
+    );
   }
 
   Future<void> _openJoinWithCode() async {
@@ -96,9 +112,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
       final disableAnimations = MediaQuery.disableAnimationsOf(context);
       _scaffoldKey.currentState?.closeDrawer();
       await Future<void>.delayed(
-        disableAnimations
-            ? Duration.zero
-            : const Duration(milliseconds: 260),
+        disableAnimations ? Duration.zero : const Duration(milliseconds: 260),
       );
       if (!mounted) {
         return;
@@ -196,7 +210,9 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
           ScaffoldMessenger.of(context)
             ..hideCurrentSnackBar()
             ..showSnackBar(
-              SnackBar(content: Text(ApiException.friendlyMessage(next.error!))),
+              SnackBar(
+                content: Text(ApiException.friendlyMessage(next.error!)),
+              ),
             );
         }
       });
@@ -216,17 +232,19 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
             onPressed: () => _scaffoldKey.currentState?.openDrawer(),
           ),
         ),
-        title: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const AppBrandMark(iconSize: 28, showLabel: false),
-            const SizedBox(width: 10),
-            Text(
-              AppConstants.appName,
-              style: textStyles.titleLarge,
-            ),
-          ],
-        ),
+        // title: Row(
+        //   mainAxisSize: MainAxisSize.min,
+        //   children: [
+        //     const AppBrandMark(iconSize: 28, showLabel: false),
+        //     const SizedBox(width: 10),
+        //     Text(
+        //       AppConstants.appName,
+        //       style: textStyles.titleLarge,
+        //     ),
+        //   ],
+        // ),
+        title: Text(AppConstants.appName, style: textStyles.titleLarge),
+        centerTitle: true,
         actions: [
           Padding(
             padding: const EdgeInsets.only(right: 12),
@@ -297,6 +315,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
       ),
     );
   }
+
   // endregion
 }
 
@@ -313,7 +332,7 @@ class _MeetTabView extends StatelessWidget {
   final AsyncValue<List<OpenMeeting>> meetingsAsync;
   final VoidCallback onNewMeeting;
   final VoidCallback onJoinWithCode;
-  final ValueChanged<String> onJoinMeeting;
+  final ValueChanged<OpenMeeting> onJoinMeeting;
   final ValueChanged<OpenMeeting> onEndMeeting;
   final Future<void> Function() onRefresh;
 
@@ -357,9 +376,8 @@ class _MeetTabView extends StatelessWidget {
         ),
         Expanded(
           child: meetingsAsync.when(
-            loading: () => const AppLoadingIndicator(
-              message: 'Loading meetings...',
-            ),
+            loading: () =>
+                const AppLoadingIndicator(message: 'Loading meetings...'),
             error: (error, _) {
               return AppErrorState(
                 message: ApiException.friendlyMessage(error),
@@ -398,13 +416,13 @@ class _MeetTabView extends StatelessWidget {
                       for (final meeting in ongoing) ...[
                         _OngoingMeetingCard(
                           meeting: meeting,
-                          onRejoin: () => onJoinMeeting(meeting.code),
+                          onRejoin: () => onJoinMeeting(meeting),
                           onShowQr: meeting.amIHost
                               ? () => MeetingQrSheet.show(
-                                    context,
-                                    code: meeting.code,
-                                    title: meeting.title,
-                                  )
+                                  context,
+                                  code: meeting.code,
+                                  title: meeting.title,
+                                )
                               : null,
                           onEndMeeting: meeting.amIHost
                               ? () => onEndMeeting(meeting)
@@ -431,7 +449,7 @@ class _MeetTabView extends StatelessWidget {
                       for (final meeting in upcoming) ...[
                         MeetingListCard(
                           meeting: meeting,
-                          onJoin: () => onJoinMeeting(meeting.code),
+                          onJoin: () => onJoinMeeting(meeting),
                         ),
                         const SizedBox(height: 10),
                       ],
@@ -466,7 +484,14 @@ class _OngoingMeetingCard extends StatelessWidget {
     final colorScheme = context.colorScheme;
     final textStyles = context.textStyles;
     final count = meeting.activeParticipantCount;
-    final countLabel = count == 1 ? '1 person in call' : '$count people in call';
+    final countLabel = count == 1
+        ? '1 person in call'
+        : '$count people in call';
+    final timeLabel = Formatters.formatOpenMeetingTime(
+      meeting,
+      use24Hour: MediaQuery.alwaysUse24HourFormatOf(context),
+      locale: Localizations.localeOf(context).toLanguageTag(),
+    );
 
     return Card(
       child: InkWell(
@@ -483,10 +508,7 @@ class _OngoingMeetingCard extends StatelessWidget {
                   color: colorScheme.secondaryContainer,
                   borderRadius: BorderRadius.circular(12),
                 ),
-                child: Icon(
-                  Icons.sensors_rounded,
-                  color: colors.joinGreen,
-                ),
+                child: Icon(Icons.sensors_rounded, color: colors.joinGreen),
               ),
               const SizedBox(width: 14),
               Expanded(
@@ -501,9 +523,9 @@ class _OngoingMeetingCard extends StatelessWidget {
                     ),
                     const SizedBox(height: 4),
                     Text(
-                      '$countLabel  •  ${meeting.code}',
+                      '$timeLabel  •  $countLabel  •  ${meeting.code}',
                       style: textStyles.caption,
-                      maxLines: 1,
+                      maxLines: 2,
                       overflow: TextOverflow.ellipsis,
                     ),
                   ],
@@ -572,7 +594,7 @@ class _CalendarTabView extends StatelessWidget {
 
   final AsyncValue<List<OpenMeeting>> meetingsAsync;
   final VoidCallback onSchedule;
-  final ValueChanged<String> onJoinMeeting;
+  final ValueChanged<OpenMeeting> onJoinMeeting;
   final Future<void> Function() onRefresh;
 
   @override
@@ -604,9 +626,8 @@ class _CalendarTabView extends StatelessWidget {
         ),
         Expanded(
           child: meetingsAsync.when(
-            loading: () => const AppLoadingIndicator(
-              message: 'Loading meetings...',
-            ),
+            loading: () =>
+                const AppLoadingIndicator(message: 'Loading meetings...'),
             error: (error, _) {
               return AppErrorState(
                 message: ApiException.friendlyMessage(error),
@@ -633,7 +654,7 @@ class _CalendarTabView extends StatelessWidget {
                     final meeting = meetings[index];
                     return MeetingListCard(
                       meeting: meeting,
-                      onJoin: () => onJoinMeeting(meeting.code),
+                      onJoin: () => onJoinMeeting(meeting),
                     );
                   },
                 ),

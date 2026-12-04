@@ -36,29 +36,30 @@ class HomeDrawer extends ConsumerWidget {
           right: Radius.circular(28),
         ),
       ),
-      child: SafeArea(
-        child: CustomScrollView(
-          slivers: [
-            SliverFillRemaining(
-              hasScrollBody: false,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Container(
-                    padding: const EdgeInsets.fromLTRB(20, 24, 20, 20),
-                    decoration: BoxDecoration(
-                      gradient: LinearGradient(
-                        begin: Alignment.topLeft,
-                        end: Alignment.bottomRight,
-                        colors: [
-                          colorScheme.primaryContainer.withValues(alpha: 0.8),
-                          colorScheme.primaryContainer.withValues(alpha: 0.3),
-                        ],
-                      ),
-                      borderRadius: const BorderRadius.vertical(
-                        bottom: Radius.circular(24),
-                      ),
+      child: CustomScrollView(
+        slivers: [
+          SliverFillRemaining(
+            hasScrollBody: false,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Container(
+                  padding: const EdgeInsets.fromLTRB(20, 24, 20, 20),
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.topLeft,
+                      end: Alignment.bottomRight,
+                      colors: [
+                        colorScheme.primaryContainer.withValues(alpha: 0.8),
+                        colorScheme.primaryContainer.withValues(alpha: 0.3),
+                      ],
                     ),
+                    borderRadius: const BorderRadius.vertical(
+                      bottom: Radius.circular(24),
+                    ),
+                  ),
+                  child: SafeArea(
+                    bottom: false,
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
@@ -82,35 +83,40 @@ class HomeDrawer extends ConsumerWidget {
                       ],
                     ),
                   ),
-                  const SizedBox(height: 12),
-                  _DrawerNavItem(
-                    icon: Icons.settings_outlined,
-                    label: 'Settings',
-                    onTap: () => onNavigate(RouteNames.settingsPath),
-                  ),
-                  _DrawerNavItem(
-                    icon: Icons.privacy_tip_outlined,
-                    label: 'Privacy',
-                    onTap: () => onNavigate(RouteNames.privacyPath),
-                  ),
-                  _DrawerNavItem(
-                    icon: Icons.help_outline_rounded,
-                    label: 'Help & feedback',
-                    onTap: () => onNavigate(RouteNames.helpPath),
-                  ),
-                  const Spacer(),
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(24, 16, 24, 16),
-                    child: Text(
-                      'Version $version',
-                      style: textStyles.bodySmall,
+                ),
+                const SizedBox(height: 12),
+                _DrawerNavItem(
+                  icon: Icons.settings_outlined,
+                  label: 'Settings',
+                  onTap: () => onNavigate(RouteNames.settingsPath),
+                ),
+                _DrawerNavItem(
+                  icon: Icons.privacy_tip_outlined,
+                  label: 'Privacy',
+                  onTap: () => onNavigate(RouteNames.privacyPath),
+                ),
+                _DrawerNavItem(
+                  icon: Icons.help_outline_rounded,
+                  label: 'Help & feedback',
+                  onTap: () => onNavigate(RouteNames.helpPath),
+                ),
+                const Spacer(),
+                SafeArea(
+                  top: false,
+                  child: Center(
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(24, 16, 24, 16),
+                      child: Text(
+                        'Version $version',
+                        style: textStyles.bodySmall,
+                      ),
                     ),
                   ),
-                ],
-              ),
+                ),
+              ],
             ),
-          ],
-        ),
+          ),
+        ],
       ),
     );
   }
@@ -133,7 +139,7 @@ class _DrawerNavItem extends StatelessWidget {
     final textStyles = context.textStyles;
 
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 3),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 0),
       child: ListTile(
         shape: const StadiumBorder(),
         minTileHeight: 56,

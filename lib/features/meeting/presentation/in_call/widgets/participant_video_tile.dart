@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:livekit_client/livekit_client.dart';
 
+import '../../../../../core/utils/date_time_utils.dart';
 import '../../../../../core/utils/extensions.dart';
 import '../../../../../core/widgets/app_user_avatar.dart';
 import '../../../data/models/meeting_participant.dart';
@@ -45,20 +46,14 @@ class ParticipantVideoTile extends StatelessWidget {
 
     final speakingActive = isSpeaking || participant.isSpeaking;
     final showLiveVideo = participant.isVideoOn && videoTrack != null;
-    final borderColor = speakingActive
-        ? colors.primary
-        : colors.outline.withValues(alpha: 0.25);
+    final radius = BorderRadius.circular(16);
 
     final content = Container(
       decoration: BoxDecoration(
-        color: colors.tileSurface,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(
-          color: borderColor,
-          width: speakingActive ? 2.5 : 1,
-        ),
+        color: colors.callBackground,
+        borderRadius: radius,
       ),
-      clipBehavior: Clip.antiAlias,
+      clipBehavior: Clip.hardEdge,
       child: Stack(
         fit: StackFit.expand,
         children: [
@@ -66,21 +61,36 @@ class ParticipantVideoTile extends StatelessWidget {
             Positioned.fill(
               child: LayoutBuilder(
                 builder: (context, constraints) {
-                  if (!constraints.hasBoundedWidth ||
-                      !constraints.hasBoundedHeight ||
-                      constraints.maxWidth <= 0 ||
-                      constraints.maxHeight <= 0) {
+                  final dpr = MediaQuery.devicePixelRatioOf(context);
+                  final snappedW = snapLogicalToPhysicalPixels(
+                    constraints.maxWidth,
+                    dpr,
+                  );
+                  final snappedH = snapLogicalToPhysicalPixels(
+                    constraints.maxHeight,
+                    dpr,
+                  );
+                  if (snappedW <= 0 || snappedH <= 0) {
                     return const SizedBox.shrink();
                   }
-                  return SizedBox(
-                    width: constraints.maxWidth,
-                    height: constraints.maxHeight,
-                    child: VideoTrackRenderer(
-                      videoTrack!,
-                      fit: VideoViewFit.cover,
-                      mirrorMode: mirrorVideo
-                          ? VideoViewMirrorMode.mirror
-                          : VideoViewMirrorMode.off,
+                  return ColoredBox(
+                    color: colors.callBackground,
+                    child: Center(
+                      child: ClipRRect(
+                        borderRadius: radius,
+                        clipBehavior: Clip.hardEdge,
+                        child: SizedBox(
+                          width: snappedW,
+                          height: snappedH,
+                          child: VideoTrackRenderer(
+                            videoTrack!,
+                            fit: VideoViewFit.cover,
+                            mirrorMode: mirrorVideo
+                                ? VideoViewMirrorMode.mirror
+                                : VideoViewMirrorMode.off,
+                          ),
+                        ),
+                      ),
                     ),
                   );
                 },
@@ -88,32 +98,38 @@ class ParticipantVideoTile extends StatelessWidget {
             )
           else
             Positioned.fill(
-              child: LayoutBuilder(
-                builder: (context, constraints) {
-                  final maxW = constraints.maxWidth.isFinite
-                      ? constraints.maxWidth
-                      : 120.0;
-                  final maxH = constraints.maxHeight.isFinite
-                      ? constraints.maxHeight
-                      : 120.0;
-                  final shortestSide = math.min(maxW, maxH);
-                  final minRadius = isCompact ? 16.0 : 22.0;
-                  final maxRadius = isCompact ? 32.0 : 56.0;
-                  final avatarRadius = (shortestSide * 0.24).clamp(
-                    minRadius,
-                    maxRadius,
-                  );
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  color: colors.tileSurface,
+                  borderRadius: radius,
+                ),
+                child: LayoutBuilder(
+                  builder: (context, constraints) {
+                    final maxW = constraints.maxWidth.isFinite
+                        ? constraints.maxWidth
+                        : 120.0;
+                    final maxH = constraints.maxHeight.isFinite
+                        ? constraints.maxHeight
+                        : 120.0;
+                    final shortestSide = math.min(maxW, maxH);
+                    final minRadius = isCompact ? 16.0 : 22.0;
+                    final maxRadius = isCompact ? 32.0 : 56.0;
+                    final avatarRadius = (shortestSide * 0.24).clamp(
+                      minRadius,
+                      maxRadius,
+                    );
 
-                  return Center(
-                    child: AppUserAvatar(
-                      nameOrEmail: participant.name,
-                      avatarUrl: participant.avatarUrl,
-                      radius: avatarRadius,
-                      backgroundColor: colorScheme.primaryContainer,
-                      foregroundColor: colorScheme.onPrimaryContainer,
-                    ),
-                  );
-                },
+                    return Center(
+                      child: AppUserAvatar(
+                        nameOrEmail: participant.name,
+                        avatarUrl: participant.avatarUrl,
+                        radius: avatarRadius,
+                        backgroundColor: colorScheme.primaryContainer,
+                        foregroundColor: colorScheme.onPrimaryContainer,
+                      ),
+                    );
+                  },
+                ),
               ),
             ),
           if (isPinned)
@@ -229,6 +245,20 @@ class ParticipantVideoTile extends StatelessWidget {
               ),
             ),
           ),
+          if (speakingActive)
+            Positioned.fill(
+              child: IgnorePointer(
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    borderRadius: radius,
+                    border: Border.all(
+                      color: colors.primary,
+                      width: 2.5,
+                    ),
+                  ),
+                ),
+              ),
+            ),
         ],
       ),
     );
@@ -239,9 +269,9 @@ class ParticipantVideoTile extends StatelessWidget {
 
     return RepaintBoundary(
       child: Material(
-        color: Colors.transparent,
-        borderRadius: BorderRadius.circular(16),
-        clipBehavior: Clip.antiAlias,
+        color: colors.callBackground,
+        borderRadius: radius,
+        clipBehavior: Clip.hardEdge,
         child: InkWell(
           onTap: onTap,
           child: content,

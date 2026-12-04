@@ -229,7 +229,10 @@ class _QrScannerScreenState extends ConsumerState<QrScannerScreen>
       if (!mounted) {
         return;
       }
-      context.pushReplacement(RouteNames.lobbyLocation(preview.code));
+      context.pushReplacement(
+        RouteNames.lobbyLocation(preview.code),
+        extra: preview,
+      );
     } catch (error) {
       if (!mounted) {
         return;

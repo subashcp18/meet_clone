@@ -40,18 +40,18 @@ class AppBrandMark extends StatelessWidget {
                 size: iconSize * 0.54,
                 color: colors.primary,
               ),
-              Positioned(
-                right: iconSize * 0.14,
-                top: iconSize * 0.14,
-                child: Container(
-                  width: iconSize * 0.14,
-                  height: iconSize * 0.14,
-                  decoration: BoxDecoration(
-                    color: colors.joinGreen,
-                    shape: BoxShape.circle,
-                  ),
-                ),
-              ),
+              // Positioned(
+              //   right: iconSize * 0.14,
+              //   top: iconSize * 0.14,
+              //   child: Container(
+              //     width: iconSize * 0.14,
+              //     height: iconSize * 0.14,
+              //     decoration: BoxDecoration(
+              //       color: colors.joinGreen,
+              //       shape: BoxShape.circle,
+              //     ),
+              //   ),
+              // ),
             ],
           ),
         ),

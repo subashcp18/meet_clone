@@ -1,5 +1,6 @@
 import 'package:freezed_annotation/freezed_annotation.dart';
 
+import '../../../../core/utils/date_time_utils.dart';
 import 'meeting_participant.dart';
 
 part 'meeting.freezed.dart';
@@ -15,11 +16,11 @@ abstract class Meeting with _$Meeting {
     required String title,
     required String hostId,
     @Default(false) bool isInstant,
-    DateTime? scheduledAt,
+    @NullableLocalDateTimeConverter() DateTime? scheduledAt,
     @Default('scheduled') String status,
-    DateTime? createdAt,
-    DateTime? endedAt,
-    DateTime? lastActivityAt,
+    @NullableLocalDateTimeConverter() DateTime? createdAt,
+    @NullableLocalDateTimeConverter() DateTime? endedAt,
+    @NullableLocalDateTimeConverter() DateTime? lastActivityAt,
     @Default('') String hostName,
     @Default(30) int durationMinutes,
     String? notes,

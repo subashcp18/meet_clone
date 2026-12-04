@@ -32,6 +32,8 @@ dependencies:
   flutter_svg: ^2.3.0
   package_info_plus: ^9.0.1
   url_launcher: ^6.3.2
+  intl: ^0.20.3
+  uuid: ^4.6.0
 
 dev_dependencies:
   flutter_test:

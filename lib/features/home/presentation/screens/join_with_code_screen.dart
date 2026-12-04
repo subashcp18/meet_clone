@@ -67,7 +67,11 @@ class _JoinWithCodeScreenState extends ConsumerState<JoinWithCodeScreen> {
         return;
       }
       setState(() => _isLoading = false);
-      context.pushReplacement(RouteNames.lobbyLocation(preview.code));
+      FocusManager.instance.primaryFocus?.unfocus();
+      context.pushReplacement(
+        RouteNames.lobbyLocation(preview.code),
+        extra: preview,
+      );
     } catch (error) {
       if (!mounted) {
         return;

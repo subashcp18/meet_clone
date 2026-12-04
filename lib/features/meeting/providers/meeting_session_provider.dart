@@ -13,6 +13,7 @@ import '../data/models/meeting_preview.dart';
 import '../data/repositories/meeting_repository.dart';
 import '../data/repositories/moderation_repository.dart';
 import '../data/repositories/participants_repository.dart';
+import 'meeting_chat_provider.dart';
 import 'room_provider.dart';
 
 part 'meeting_session_provider.g.dart';
@@ -46,7 +47,6 @@ class MeetingSessionState {
     this.isMicOn = true,
     this.isCameraOn = true,
     this.isFrontCamera = true,
-    this.isPresenting = false,
     this.isHandRaised = false,
     this.audioOutput = AudioOutputDevice.speaker,
     this.isJoining = false,
@@ -63,7 +63,6 @@ class MeetingSessionState {
   final bool isMicOn;
   final bool isCameraOn;
   final bool isFrontCamera;
-  final bool isPresenting;
   final bool isHandRaised;
   final AudioOutputDevice audioOutput;
   final bool isJoining;
@@ -82,7 +81,6 @@ class MeetingSessionState {
     bool? isMicOn,
     bool? isCameraOn,
     bool? isFrontCamera,
-    bool? isPresenting,
     bool? isHandRaised,
     AudioOutputDevice? audioOutput,
     bool? isJoining,
@@ -99,7 +97,6 @@ class MeetingSessionState {
       isMicOn: isMicOn ?? this.isMicOn,
       isCameraOn: isCameraOn ?? this.isCameraOn,
       isFrontCamera: isFrontCamera ?? this.isFrontCamera,
-      isPresenting: isPresenting ?? this.isPresenting,
       isHandRaised: isHandRaised ?? this.isHandRaised,
       audioOutput: audioOutput ?? this.audioOutput,
       isJoining: isJoining ?? this.isJoining,
@@ -284,10 +281,6 @@ class MeetingSessionNotifier extends _$MeetingSessionNotifier {
       ),
     );
     unawaited(_syncMyState(isCameraOff: !cameraOn));
-  }
-
-  void togglePresenting() {
-    state = state.copyWith(isPresenting: !state.isPresenting);
   }
 
   void toggleHandRaised() {
@@ -576,6 +569,7 @@ class MeetingSessionNotifier extends _$MeetingSessionNotifier {
       await ref.read(meetingRepositoryProvider).leaveMeeting(activeId);
     }
     _resetSessionState();
+    ref.read(meetingChatControllerProvider.notifier).reset();
     ref.invalidate(upcomingMeetingsProvider);
   }
 
@@ -609,6 +603,7 @@ class MeetingSessionNotifier extends _$MeetingSessionNotifier {
       }
     }
     _resetSessionState();
+    ref.read(meetingChatControllerProvider.notifier).reset();
     ref.invalidate(upcomingMeetingsProvider);
     return warningMessage;
   }
@@ -617,6 +612,7 @@ class MeetingSessionNotifier extends _$MeetingSessionNotifier {
     _closeSubscriptions();
     unawaited(ref.read(roomControllerProvider.notifier).disconnect());
     _resetSessionState();
+    ref.read(meetingChatControllerProvider.notifier).reset();
     ref.invalidate(upcomingMeetingsProvider);
   }
 

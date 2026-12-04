@@ -5,10 +5,12 @@ import 'package:dio/dio.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
 import 'package:google_sign_in/google_sign_in.dart';
+import 'package:intl/date_symbol_data_local.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
@@ -16,9 +18,13 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:meet_clone/app.dart';
 import 'package:meet_clone/core/config/app_env.dart';
 import 'package:meet_clone/core/constants/app_constants.dart';
+import 'package:meet_clone/core/constants/app_constants.dart';
 import 'package:meet_clone/core/constants/asset_paths.dart';
 import 'package:meet_clone/core/network/api_exception.dart';
 import 'package:meet_clone/core/network/api_result.dart';
+import 'package:meet_clone/core/router/app_router.dart';
+import 'package:meet_clone/core/router/route_names.dart';
+import 'package:meet_clone/core/services/app_info_service.dart';
 import 'package:meet_clone/core/router/app_router.dart';
 import 'package:meet_clone/core/router/route_names.dart';
 import 'package:meet_clone/core/services/app_info_service.dart';
@@ -26,6 +32,8 @@ import 'package:meet_clone/core/services/sound_service.dart';
 import 'package:meet_clone/core/theme/app_colors.dart';
 import 'package:meet_clone/core/theme/app_theme.dart';
 import 'package:meet_clone/core/theme/theme_provider.dart';
+import 'package:meet_clone/core/utils/date_time_utils.dart';
+import 'package:meet_clone/core/utils/formatters.dart';
 import 'package:meet_clone/core/utils/qr_payload.dart';
 import 'package:meet_clone/core/utils/validators.dart';
 import 'package:meet_clone/features/auth/data/models/profile.dart';
@@ -35,19 +43,27 @@ import 'package:meet_clone/features/auth/providers/auth_provider.dart';
 import 'package:meet_clone/features/home/presentation/screens/home_screen.dart';
 import 'package:meet_clone/features/home/presentation/screens/join_with_code_screen.dart';
 import 'package:meet_clone/features/home/providers/home_provider.dart';
+import 'package:meet_clone/features/meeting/data/models/chat_message.dart';
 import 'package:meet_clone/features/meeting/data/models/meeting.dart';
 import 'package:meet_clone/features/meeting/data/models/meeting_participant.dart';
 import 'package:meet_clone/features/meeting/data/models/meeting_preview.dart';
 import 'package:meet_clone/features/meeting/data/models/open_meeting.dart';
 import 'package:meet_clone/features/meeting/data/models/scheduled_meeting.dart';
+import 'package:meet_clone/features/meeting/data/repositories/chat_repository.dart';
 import 'package:meet_clone/features/meeting/data/repositories/meeting_repository.dart';
 import 'package:meet_clone/features/meeting/data/repositories/mock_call_store.dart';
 import 'package:meet_clone/features/meeting/data/repositories/moderation_repository.dart';
+import 'package:meet_clone/features/meeting/presentation/chat/in_call_chat_sheet.dart';
 import 'package:meet_clone/features/meeting/presentation/in_call/in_call_screen.dart';
+import 'package:meet_clone/features/meeting/presentation/in_call/widgets/participant_video_tile.dart';
+import 'package:meet_clone/features/meeting/presentation/lobby/lobby_screen.dart';
 import 'package:meet_clone/features/meeting/presentation/participants/participants_sheet.dart';
 import 'package:meet_clone/features/meeting/presentation/widgets/meeting_qr_sheet.dart';
 import 'package:meet_clone/features/meeting/providers/in_call_ui_provider.dart';
+import 'package:meet_clone/features/meeting/providers/meeting_chat_provider.dart';
 import 'package:meet_clone/features/meeting/providers/meeting_session_provider.dart';
+import 'package:meet_clone/features/settings/presentation/screens/help_feedback_screen.dart';
+import 'package:meet_clone/features/settings/presentation/screens/privacy_screen.dart';
 import 'package:meet_clone/features/settings/presentation/screens/help_feedback_screen.dart';
 import 'package:meet_clone/features/settings/presentation/screens/privacy_screen.dart';
 import 'package:meet_clone/features/settings/presentation/screens/settings_screen.dart';
@@ -281,7 +297,12 @@ void main() {
       expect(find.text('Product Design Sync'), findsOneWidget);
 
       await tester.tap(find.byTooltip('Menu'));
+      await tester.tap(find.byTooltip('Menu'));
       await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.tap(find.text('Settings'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
       await tester.pump(const Duration(milliseconds: 300));
       await tester.tap(find.text('Settings'));
       await tester.pump();
@@ -1445,6 +1466,357 @@ void main() {
       expect(find.text('Email address copied'), findsOneWidget);
     },
   );
+
+  testWidgets(
+    'InCallScreen replaces Present with Chat button, shows unread badge capped at 9+, clears on open, and survives rotation',
+    (WidgetTester tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final prefs = await SharedPreferences.getInstance();
+      final chatRepo = _FakeChatRepository();
+      addTearDown(chatRepo.dispose);
+
+      final container = ProviderContainer(
+        overrides: [
+          sharedPreferencesProvider.overrideWithValue(prefs),
+          chatRepositoryProvider.overrideWithValue(chatRepo),
+        ],
+      );
+
+      container.read(meetingSessionProvider.notifier).state =
+          const MeetingSessionState(
+            meetingId: 'm-chat',
+            code: 'abc-defg-hij',
+            title: 'Standup',
+            participants: [
+              MeetingParticipant(
+                meetingId: 'm-chat',
+                userId: 'p-self',
+                status: 'admitted',
+                displayName: 'You',
+                isSelf: true,
+              ),
+            ],
+          );
+
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: const MaterialApp(home: InCallScreen(code: 'abc-defg-hij')),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+
+      expect(find.byTooltip('Present screen'), findsNothing);
+      expect(find.byTooltip('In-call messages'), findsOneWidget);
+
+      await tester.tap(find.byTooltip('More options'));
+      await tester.pumpAndSettle();
+      expect(find.text('In-call messages'), findsNothing);
+      await Navigator.of(tester.element(find.byType(Scaffold))).maybePop();
+      await tester.pumpAndSettle();
+
+      chatRepo.emit(const []);
+      await tester.pump();
+
+      final t0 = DateTime.utc(2026, 12, 4, 10, 0, 0);
+      chatRepo.emit([
+        ChatMessage(
+          id: 'self-1',
+          meetingId: 'm-chat',
+          userId: 'p-self',
+          body: 'My own message',
+          createdAt: t0,
+          isSelf: true,
+        ),
+      ]);
+      await tester.pump();
+      expect(container.read(meetingChatControllerProvider).unreadCount, 0);
+
+      final incoming = List<ChatMessage>.generate(
+        10,
+        (i) => ChatMessage(
+          id: 'r-$i',
+          meetingId: 'm-chat',
+          userId: 'p-other',
+          senderName: 'Alex',
+          body: 'Msg $i',
+          createdAt: t0.add(Duration(seconds: i + 1)),
+        ),
+      );
+      chatRepo.emit(incoming);
+      await tester.pump();
+      await tester.pump();
+
+      expect(container.read(meetingChatControllerProvider).unreadCount, 10);
+      expect(find.text('9+'), findsOneWidget);
+
+      await tester.binding.setSurfaceSize(const Size(844, 390));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+      expect(find.text('9+'), findsOneWidget);
+
+      await tester.tap(find.byTooltip('In-call messages'));
+      await tester.pumpAndSettle();
+      expect(container.read(meetingChatControllerProvider).unreadCount, 0);
+      expect(find.text('Msg 0'), findsOneWidget);
+
+      await Navigator.of(tester.element(find.byType(Scaffold))).maybePop();
+      await tester.pumpAndSettle();
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(milliseconds: 100));
+      container.dispose();
+    },
+  );
+
+  testWidgets(
+    'InCallChatSheet sends optimistically, handles rapid send, dedupes by id, retries with same id, and deletes failed',
+    (WidgetTester tester) async {
+      await initializeDateFormatting();
+      SharedPreferences.setMockInitialValues({});
+      final prefs = await SharedPreferences.getInstance();
+      final chatRepo = _FakeChatRepository();
+      addTearDown(chatRepo.dispose);
+
+      final container = ProviderContainer(
+        overrides: [
+          sharedPreferencesProvider.overrideWithValue(prefs),
+          chatRepositoryProvider.overrideWithValue(chatRepo),
+        ],
+      );
+      container.read(meetingSessionProvider.notifier).state =
+          const MeetingSessionState(
+            meetingId: 'm-opt',
+            code: 'abc-defg-hij',
+            title: 'Chat Test',
+          );
+
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: const MaterialApp(
+            home: Scaffold(body: InCallChatSheet(code: 'abc-defg-hij')),
+          ),
+        ),
+      );
+      chatRepo.emit(const []);
+      await tester.pump();
+
+      final pendingSend1 = Completer<Result<ChatMessage>>();
+      final pendingSend2 = Completer<Result<ChatMessage>>();
+      chatRepo.queuedResults.addAll([pendingSend1.future, pendingSend2.future]);
+
+      await tester.enterText(find.byType(TextField), 'First fast msg');
+      await tester.pump();
+      await tester.tap(find.byTooltip('Send'));
+      await tester.pump();
+
+      final fieldAfterFirst = tester.widget<TextField>(find.byType(TextField));
+      expect(fieldAfterFirst.controller?.text, isEmpty);
+      expect(find.text('First fast msg'), findsOneWidget);
+      expect(find.byIcon(Icons.access_time_rounded), findsOneWidget);
+
+      await tester.enterText(find.byType(TextField), 'Second fast msg');
+      await tester.pump();
+      await tester.tap(find.byTooltip('Send'));
+      await tester.pump();
+      expect(find.text('Second fast msg'), findsOneWidget);
+      expect(find.byIcon(Icons.access_time_rounded), findsNWidgets(2));
+      expect(chatRepo.sentIds.length, 2);
+      final id1 = chatRepo.sentIds[0];
+      final id2 = chatRepo.sentIds[1];
+
+      final confirmed1 = ChatMessage(
+        id: id1,
+        meetingId: 'm-opt',
+        userId: 'p-self',
+        body: 'First fast msg',
+        createdAt: DateTime.now(),
+        senderName: 'You',
+        isSelf: true,
+      );
+      chatRepo.emit([confirmed1]);
+      pendingSend1.complete(Success(confirmed1));
+      pendingSend2.complete(
+        const Failure(NetworkException(message: 'Offline')),
+      );
+      await tester.pumpAndSettle();
+
+      expect(
+        container.read(meetingChatControllerProvider).messages.where((m) => m.id == id1).length,
+        1,
+      );
+      expect(find.byIcon(Icons.check_rounded), findsOneWidget);
+      expect(find.byIcon(Icons.error_outline_rounded), findsOneWidget);
+
+      await tester.tap(find.text('Second fast msg'));
+      await tester.pumpAndSettle();
+      expect(find.text('Message not sent'), findsOneWidget);
+
+      final retryCompleter = Completer<Result<ChatMessage>>();
+      chatRepo.queuedResults.add(retryCompleter.future);
+      await tester.tap(find.text('Retry'));
+      await tester.pump();
+      expect(chatRepo.sentIds.last, id2);
+      retryCompleter.complete(const Failure(NetworkException(message: 'Offline')));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Second fast msg'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Delete'));
+      await tester.pumpAndSettle();
+      expect(find.text('Second fast msg'), findsNothing);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+      container.dispose();
+    },
+  );
+
+  test('Timezones convert UTC server timestamps to local DateTime and format Started / Scheduled times accurately', () async {
+    await initializeDateFormatting();
+
+    final parsedUtc = parseServerTimestamp('2026-12-04T14:30:00+00:00');
+    expect(parsedUtc.isUtc, isFalse);
+    expect(
+      parsedUtc.millisecondsSinceEpoch,
+      DateTime.utc(2026, 12, 4, 14, 30, 0).millisecondsSinceEpoch,
+    );
+    expect(serializeUtcTimestamp(parsedUtc), '2026-12-04T14:30:00.000Z');
+
+    final preview = MeetingPreview.fromJson({
+      'id': 'm-tz',
+      'code': 'abc-defg-hij',
+      'title': 'TZ Check',
+      'status': 'live',
+      'host_id': 'u-1',
+      'created_at': '2026-12-04T09:15:00+00:00',
+      'scheduled_at': null,
+    });
+    expect(preview.createdAt?.isUtc, isFalse);
+    expect(
+      preview.createdAt?.millisecondsSinceEpoch,
+      DateTime.utc(2026, 12, 4, 9, 15, 0).millisecondsSinceEpoch,
+    );
+
+    final now = DateTime.now();
+    final todayAt230PmLocal = DateTime(now.year, now.month, now.day, 14, 30);
+    final instantMeeting = OpenMeeting.fromJson({
+      'id': 'm-live',
+      'code': 'abc-defg-hij',
+      'title': 'Quick Sync',
+      'status': 'live',
+      'is_instant': true,
+      'created_at': todayAt230PmLocal.toUtc().toIso8601String(),
+      'host_id': 'u-1',
+    });
+    expect(instantMeeting.createdAt?.isUtc, isFalse);
+    expect(
+      Formatters.formatOpenMeetingTime(
+        instantMeeting,
+        use24Hour: false,
+        locale: 'en_US',
+      ),
+      matches(RegExp(r'^Started 2:30[\s\u202f]PM$')),
+    );
+    expect(
+      Formatters.formatOpenMeetingTime(
+        instantMeeting,
+        use24Hour: true,
+        locale: 'en_US',
+      ),
+      'Started 14:30',
+    );
+
+    final tomorrowAt9AmLocal = DateTime(now.year, now.month, now.day + 1, 9, 5);
+    final scheduledTomorrow = OpenMeeting(
+      id: 'm-sched',
+      code: 'xyz-abcd-efg',
+      title: 'Morning Review',
+      status: 'scheduled',
+      isInstant: false,
+      scheduledAt: tomorrowAt9AmLocal,
+      hostId: 'u-1',
+    );
+    expect(
+      Formatters.formatOpenMeetingTime(
+        scheduledTomorrow,
+        use24Hour: false,
+        locale: 'en_US',
+      ),
+      matches(RegExp(r'^Tomorrow, 9:05[\s\u202f]AM$')),
+    );
+  });
+
+  testWidgets(
+    'ParticipantVideoTile uses callBackground without pale outline and LobbyScreen renders initialPreview immediately',
+    (WidgetTester tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final prefs = await SharedPreferences.getInstance();
+      final container = ProviderContainer(
+        overrides: [sharedPreferencesProvider.overrideWithValue(prefs)],
+      );
+      addTearDown(container.dispose);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.callTheme,
+          home: const Scaffold(
+            body: Center(
+              child: SizedBox(
+                width: 240,
+                height: 320,
+                child: ParticipantVideoTile(
+                  participant: MeetingParticipant(
+                    meetingId: 'm-1',
+                    userId: 'p-1',
+                    status: 'admitted',
+                    displayName: 'Alex Morgan',
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      final containerWidget = tester.widget<Container>(
+        find.descendant(
+          of: find.byType(ParticipantVideoTile),
+          matching: find.byType(Container),
+        ).first,
+      );
+      expect(containerWidget.clipBehavior, Clip.hardEdge);
+      final decoration = containerWidget.decoration! as BoxDecoration;
+      expect(decoration.color, AppColors.callBackground);
+      expect(decoration.border, isNull);
+
+      const preview = MeetingPreview(
+        id: 'm-lobby',
+        code: 'abc-defg-hij',
+        title: 'Instant Sync',
+        status: 'live',
+        hostId: 'u-mock',
+        hostName: 'Alex Morgan',
+      );
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: const MaterialApp(
+            home: LobbyScreen(code: 'abc-defg-hij', initialPreview: preview),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      expect(find.text('Instant Sync'), findsOneWidget);
+      expect(find.byType(CircularProgressIndicator), findsNothing);
+      await tester.pump(const Duration(milliseconds: 150));
+    },
+  );
 }
 
 class _CountingMeetingRepository extends _EmptyMeetingRepository {
@@ -1599,4 +1971,46 @@ class _EmptyMeetingRepository implements MeetingRepository {
   @override
   Future<Result<Meeting>> scheduleMeeting(ScheduledMeeting request) =>
       throw UnimplementedError();
+}
+
+class _FakeChatRepository implements ChatRepository {
+  final StreamController<List<ChatMessage>> _controller =
+      StreamController<List<ChatMessage>>.broadcast();
+  final List<Future<Result<ChatMessage>>> queuedResults = [];
+  final List<String> sentIds = [];
+
+  void emit(List<ChatMessage> messages) {
+    _controller.add(messages);
+  }
+
+  @override
+  Stream<List<ChatMessage>> watchMessages(String meetingId) =>
+      _controller.stream;
+
+  @override
+  Future<Result<ChatMessage>> send(
+    String meetingId,
+    String body, {
+    String? id,
+  }) async {
+    sentIds.add(id ?? '');
+    if (queuedResults.isNotEmpty) {
+      return queuedResults.removeAt(0);
+    }
+    return Success(
+      ChatMessage(
+        id: id ?? 'server-id',
+        meetingId: meetingId,
+        userId: 'p-self',
+        body: body,
+        createdAt: DateTime.now(),
+        senderName: 'You',
+        isSelf: true,
+      ),
+    );
+  }
+
+  void dispose() {
+    _controller.close();
+  }
 }
