@@ -50,3 +50,22 @@ app.*.map.json
 # Generating files
 *.g.dart
 *.freezed.dart
+
+env.json
+.env
+.env.*
+*.env
+!env.example.json
+
+android/key.properties
+*.jks
+*.keystore
+*.p12
+*.mobileprovision
+
+supabase/.env
+supabase/.temp/
+
+android/app/google-services.json
+ios/Runner/GoogleService-Info.plist
+.vscode/
